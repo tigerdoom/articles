@@ -1,0 +1,22 @@
+{
+  "domain": "tricitylabs.com",
+  "name": "Tricity Labs",
+  "industryText": "Independent pre and post retrofit M&V from existing smart meters. Warm Homes SHF evidence. Tenant engagement built in. Building Performance Evaluation, BS 40101, housing associations, retrofit contractors, cold homes, damp risk, welfare flags.",
+  "products": [
+    "Verity",
+    "Detect",
+    "Evidence",
+    "Verify",
+    "Benchmark",
+    "Stock Performance Index"
+  ],
+  "internalPages": [
+    "https://tricitylabs.com/housing-bodies",
+    "https://tricitylabs.com/apply-for-a-pilot",
+    "https://tricitylabs.com/contractors",
+    "https://tricitylabs.com/early-access-9",
+    "https://tricitylabs.com/news",
+    "https://tricitylabs.com/verity"
+  ],
+  "cmsType": "generic_api"
+}

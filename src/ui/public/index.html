@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tricity Labs — Content Publishing</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Content Publishing</h1>
+  <div id="usage-badge" class="badge">loading spend…</div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>1. Generate a new article</h2>
+    <p class="hint">Existing org, or a new URL to onboard first. Mock content is free; real Claude output only happens if ANTHROPIC_API_KEY is set on the server, and only up to whatever BLG_MONTHLY_BUDGET_USD allows.</p>
+    <form id="generate-form">
+      <label>Org
+        <select id="org-select"><option value="">— onboard a new URL below —</option></select>
+      </label>
+      <label>New site URL (only if not in the list above)
+        <input id="new-url" type="url" placeholder="https://example.com">
+      </label>
+      <label>Target keyword
+        <input id="keyword" type="text" placeholder="e.g. retrofit measurement and verification" required>
+      </label>
+      <details id="serp-research">
+        <summary class="hint">Found a competitor ranking higher? Add what you saw on their page (optional)</summary>
+        <label>Additional keywords found ranking (comma-separated)
+          <input id="additional-keywords" type="text" placeholder="e.g. smart meter retrofit data, BPE housing">
+        </label>
+        <label>Title tag (their &lt;title&gt;, optional)
+          <input id="title-tag" type="text" placeholder="e.g. Retrofit M&amp;V Guide 2026 | Example Co">
+        </label>
+        <label>H1 heading (their on-page heading, optional)
+          <input id="h1-heading" type="text" placeholder="e.g. The Complete Guide to Retrofit Measurement and Verification">
+        </label>
+        <label>Content type
+          <select id="content-type">
+            <option value="guide" selected>Guide</option>
+            <option value="comparison">Comparison</option>
+            <option value="listicle">Listicle</option>
+            <option value="faq">FAQ</option>
+            <option value="how_to">How-to</option>
+            <option value="other">Other</option>
+          </select>
+        </label>
+      </details>
+      <details id="reddit-research">
+        <summary class="hint">Pull in real Reddit questions (optional, needs REDDIT_CLIENT_ID/SECRET on the server)</summary>
+        <label>
+          <input id="include-reddit" type="checkbox">
+          Search Reddit for real questions matching the keyword
+        </label>
+        <label>Restrict to one subreddit (optional)
+          <input id="reddit-subreddit" type="text" placeholder="e.g. HousingUK">
+        </label>
+      </details>
+      <details id="reference-material">
+        <summary class="hint">Expand something you already wrote (e.g. a LinkedIn article) instead of starting from scratch</summary>
+        <label>Reference title
+          <input id="reference-title" type="text" placeholder="e.g. the title of your LinkedIn article">
+        </label>
+        <label>Reference content (paste the full text)
+          <textarea id="reference-content" rows="8" placeholder="Paste the article text here..."></textarea>
+        </label>
+        <label>Original URL (optional, cited as a source on the new article)
+          <input id="reference-url" type="url" placeholder="https://www.linkedin.com/pulse/...">
+        </label>
+      </details>
+      <button type="submit">Generate article</button>
+    </form>
+    <div id="generate-status"></div>
+    <details id="manage-orgs">
+      <summary class="hint">Manage orgs (remove demo/test orgs from the list above)</summary>
+      <div id="orgs-manage-list"></div>
+    </details>
+  </section>
+
+  <section class="panel">
+    <h2>2. Review &amp; approve</h2>
+    <div id="org-filter"></div>
+    <div id="articles-list">loading…</div>
+  </section>
+
+  <section class="panel">
+    <h2>3. Build &amp; deploy the site</h2>
+    <p id="deploy-status-hint" class="hint">checking Vercel link status…</p>
+    <form id="build-form">
+      <label>Base URL
+        <input id="base-url" type="url" value="https://articles.tricitylabs.com" required>
+      </label>
+      <label>Org (leave as "All orgs" and demo/test content ships alongside real content)
+        <select id="build-org-select"><option value="">All orgs</option></select>
+      </label>
+      <button type="submit">Build site/</button>
+      <button type="button" id="deploy-btn">Deploy to Vercel</button>
+    </form>
+    <div id="build-status"></div>
+  </section>
+</main>
+
+<div id="article-modal" class="modal hidden">
+  <div class="modal-content">
+    <button id="modal-close" class="modal-close">&times;</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
