@@ -22,6 +22,20 @@ export const PRICING: Record<string, ModelPricing> = {
   // API usage is pay-as-you-go against an OPENAI_API_KEY, not covered by
   // a ChatGPT app subscription.
   "gpt-5": { inputPerMillion: 1.25, outputPerMillion: 10 },
+  // Google — https://ai.google.dev/gemini-api/docs/pricing (checked Dec 2026)
+  // Flash is the workhorse here (compliance.* category classification + 400-500 word summary generation,
+  // paid via GEMINI_API_KEY separate from any Google Workspace subscription). Pro reserved for an
+  // eventual quality upgrade on the summary leg if ever needed. Prices are per-million token.
+  "gemini-2.5-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
+  "gemini-2.5-pro":   { inputPerMillion: 1.25, outputPerMillion: 10.00 },
+  // Gemini 3.5 generation — gemini-2.5-flash was retired for new users
+  // around Dec 2026 and replaced by gemini-3.5-flash-lite. Prices below
+  // are initial estimates (Google's published pricing may differ by a
+  // few cents either way); update the moment a real invoice disagrees.
+  // The budget guard's worst-case math is still conservative at these
+  // values.
+  "gemini-3.5-flash-lite": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
+  "gemini-3.5-flash":      { inputPerMillion: 0.30, outputPerMillion: 2.50 },
 };
 
 export function estimateCostUsd(model: string, inputTokens: number, outputTokens: number): number {

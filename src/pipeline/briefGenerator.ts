@@ -1,19 +1,15 @@
-import { CommunityQuestion, ContentBrief, ContentType, OrgProfile, ReferenceSource } from "../types";
+import { ContentBrief, ContentType, OrgProfile, ReferenceSource } from "../types";
 import { newId, saveBrief } from "../store";
+import { buildInternalLinkTargets } from "./internalLinkSources";
 
 /**
- * Optional overrides for feeding in what you found on a higher-ranking
- * competitor page, instead of letting the pipeline invent its own
- * title/H1/keyword set/format from the target keyword alone.
+ * Optional overrides/extensions for a brief beyond the target keyword
+ * alone.
  */
 export interface BriefOptions {
   /** Extra keywords found actually ranking (merged ahead of the auto-derived ones, deduped). */
   additionalKeywords?: string[];
-  titleTag?: string;
-  h1Heading?: string;
   contentType?: ContentType;
-  /** Real questions sourced from Reddit -- see src/research/redditSource.ts. Fetching is async and stays outside this function; pass already-fetched results in. */
-  communityQuestions?: CommunityQuestion[];
   /** Content already written elsewhere (e.g. a LinkedIn article) to expand into a fuller site piece. */
   referenceSources?: ReferenceSource[];
 }
@@ -28,8 +24,9 @@ export interface BriefOptions {
  * keyword expansion, internal-link targeting from the org's own crawled
  * pages, and setting the word-count target from the BLG benchmark
  * (~2,200-2,600 words, see BLG_Build_Spec.docx Section 4.2). `options`
- * lets a human override or extend any of the auto-derived parts with real
- * SERP research (a competitor's actual title tag, H1, or content format).
+ * lets a human extend the auto-derived keywords with real SERP research
+ * (extra terms actually found ranking on a competitor page) or reference
+ * material to expand on.
  */
 export function generateBrief(org: OrgProfile, targetKeyword: string, options: BriefOptions = {}): ContentBrief {
   const derivedKeywords = deriveSecondaryKeywords(targetKeyword, org);
@@ -42,13 +39,10 @@ export function generateBrief(org: OrgProfile, targetKeyword: string, options: B
     orgId: org.id,
     targetKeyword,
     secondaryKeywords,
-    internalLinkTargets: org.internalPages.slice(0, 6),
+    internalLinkTargets: buildInternalLinkTargets(org),
     wordCountTarget: 2400,
     createdAt: new Date().toISOString(),
-    titleTag: options.titleTag,
-    h1Heading: options.h1Heading,
     contentType: options.contentType || "guide",
-    communityQuestions: options.communityQuestions,
     referenceSources: options.referenceSources,
   };
 

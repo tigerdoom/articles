@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { loadEnvFile } from "./envFile";
+loadEnvFile();
 import "./proxySupport";
 import { Command } from "commander";
 import * as fs from "node:fs";
@@ -6,15 +8,27 @@ import * as path from "node:path";
 
 import { onboardOrg, onboardOrgManual, ManualOrgInput } from "./pipeline/onboarding";
 import { generateBrief } from "./pipeline/briefGenerator";
-import { searchRedditQuestions } from "./research/redditSource";
 import { generateArticle } from "./pipeline/articleGenerator";
 import { runTechnicalAudit } from "./audit/technicalAudit";
 import { runGeoAudit } from "./geo/geoMonitor";
+import { buildLinkedInCarouselPdf } from "./ui/linkedinCarousel";
+import { checkIndexingStatus } from "./searchconsole/indexingStatus";
+import { getSearchPerformance } from "./searchconsole/searchPerformance";
+import { slugify } from "./textSlug";
 import { publishArticle } from "./connectors/publisher";
+import {
+  publishGuideToCompliance,
+  prepareCompliancePayload,
+  formatComplianceSyncResult,
+} from "./sync/compliancePublisher";
 import { getUsageSummary } from "./llm/usageTracker";
 import { buildSite } from "./site/buildSite";
 import { servePreview } from "./site/previewServer";
 import { createServer } from "./ui/server";
+import { isVercelLinked } from "./ui/deploy";
+import { getConfiguredProvider } from "./llm/adapter";
+import { getConfiguredDuplicateContentProvider, getConfiguredAiProbabilityProvider } from "./qa/originalityAdapter";
+import { getConfiguredImageProvider } from "./images/imageAdapter";
 import {
   matchCandidates,
   reviewCandidate,
@@ -34,8 +48,16 @@ import {
   deleteArticle,
   listBackups,
   setOrgAuthors,
+  saveScheduledJob,
+  getScheduledJob,
+  listScheduledJobs,
+  deleteScheduledJob,
+  newId,
 } from "./store";
-import { AuthorProfile, CommunityQuestion, ContentType, ReferenceSource } from "./types";
+import { AuthorProfile, ContentType, ReferenceSource } from "./types";
+import { ScheduledJob } from "./scheduler/types";
+import * as cron from "node-cron";
+import { runJobNow, startScheduler } from "./scheduler/scheduler";
 
 /** Shared by `blg brief` and `blg run` -- reads a JSON array of {title, content, sourceUrl?} for repurposing existing content (e.g. a LinkedIn article) you already wrote. */
 function maybeReadReferenceFile(referenceFile?: string): ReferenceSource[] | undefined {
@@ -46,28 +68,10 @@ function maybeReadReferenceFile(referenceFile?: string): ReferenceSource[] | und
   return parsed;
 }
 
-/** Shared by `blg brief` and `blg run` -- fetches and logs, or returns undefined if not requested. */
-async function maybeFetchRedditQuestions(opts: {
-  includeReddit?: boolean;
-  redditSubreddit?: string;
-  keyword: string;
-}): Promise<CommunityQuestion[] | undefined> {
-  if (!opts.includeReddit) return undefined;
-  const results = await searchRedditQuestions(opts.keyword, { subreddit: opts.redditSubreddit });
-  // stderr, not stdout: `blg brief` prints a JSON payload as its actual
-  // output for scripting (e.g. `blg brief ... > brief.json`) -- an info
-  // line on stdout ahead of it would corrupt that redirect. Caught by
-  // testing this exact command with output piped to a file.
-  console.error(
-    `Found ${results.length} question-shaped Reddit result(s) for "${opts.keyword}"${
-      opts.redditSubreddit ? ` in r/${opts.redditSubreddit}` : ""
-    }, using top ${Math.min(results.length, 5)}.`
-  );
-  return results.slice(0, 5).map((r) => ({ question: r.question, url: r.url, source: "reddit" as const }));
-}
 import {
   generateBoardReport,
   generateFundingSubmission,
+  generateRiskPrognosis,
   generateTenantComms,
   generateVerifiedCaseStudy,
   approveNarrativeDoc,
@@ -101,35 +105,23 @@ program
   .requiredOption("--org <orgId>", "org id from `blg onboard`")
   .requiredOption("--keyword <keyword>", "target keyword for this article")
   .option("--additional-keywords <csv>", "comma-separated extra keywords found ranking on a competitor page")
-  .option("--title-tag <text>", "explicit SEO <title> tag, e.g. copied from a higher-ranking competitor's page")
-  .option("--h1 <text>", "explicit on-page H1 heading to use")
   .option("--content-type <type>", "guide | comparison | listicle | faq | how_to | other", "guide")
-  .option("--include-reddit", "search Reddit for real questions matching the keyword and feed them into the brief (needs REDDIT_CLIENT_ID/REDDIT_CLIENT_SECRET -- see README)")
-  .option("--reddit-subreddit <name>", "restrict the Reddit search to one subreddit, e.g. \"HousingUK\"")
   .option("--reference-file <jsonFile>", "JSON array of {title, content, sourceUrl?} -- existing content you already wrote (e.g. a LinkedIn article) to expand into a fuller site piece")
-  .description("Phase 1: turn a target keyword into a content brief -- optionally seeded with competitor SERP research, real Reddit questions, and/or your own existing content")
+  .description("Phase 1: turn a target keyword into a content brief -- optionally seeded with your own existing content")
   .action(async (opts: {
     org: string;
     keyword: string;
     additionalKeywords?: string;
-    titleTag?: string;
-    h1?: string;
     contentType?: string;
-    includeReddit?: boolean;
-    redditSubreddit?: string;
     referenceFile?: string;
   }) => {
     const org = requireOrg(opts.org);
-    const communityQuestions = await maybeFetchRedditQuestions(opts);
     const referenceSources = maybeReadReferenceFile(opts.referenceFile);
     const brief = generateBrief(org, opts.keyword, {
       additionalKeywords: opts.additionalKeywords
         ? opts.additionalKeywords.split(",").map((s) => s.trim()).filter(Boolean)
         : undefined,
-      titleTag: opts.titleTag,
-      h1Heading: opts.h1,
       contentType: (opts.contentType as ContentType) || "guide",
-      communityQuestions,
       referenceSources,
     });
     console.log(JSON.stringify(brief, null, 2));
@@ -152,35 +144,23 @@ program
   .command("run <url>")
   .requiredOption("--keyword <keyword>", "target keyword")
   .option("--additional-keywords <csv>", "comma-separated extra keywords found ranking on a competitor page")
-  .option("--title-tag <text>", "explicit SEO <title> tag, e.g. copied from a higher-ranking competitor's page")
-  .option("--h1 <text>", "explicit on-page H1 heading to use")
   .option("--content-type <type>", "guide | comparison | listicle | faq | how_to | other", "guide")
-  .option("--include-reddit", "search Reddit for real questions matching the keyword and feed them into the brief (needs REDDIT_CLIENT_ID/REDDIT_CLIENT_SECRET -- see README)")
-  .option("--reddit-subreddit <name>", "restrict the Reddit search to one subreddit, e.g. \"HousingUK\"")
   .option("--reference-file <jsonFile>", "JSON array of {title, content, sourceUrl?} -- existing content you already wrote (e.g. a LinkedIn article) to expand into a fuller site piece")
   .description("Full Phase 1 pipeline in one shot: onboard -> brief -> generate -> QA")
   .action(async (url: string, opts: {
     keyword: string;
     additionalKeywords?: string;
-    titleTag?: string;
-    h1?: string;
     contentType?: string;
-    includeReddit?: boolean;
-    redditSubreddit?: string;
     referenceFile?: string;
   }) => {
     const org = await onboardOrg(url);
     console.log(`Onboarded ${org.name} (${org.domain}), industry guess: ${org.industry}`);
-    const communityQuestions = await maybeFetchRedditQuestions(opts);
     const referenceSources = maybeReadReferenceFile(opts.referenceFile);
     const brief = generateBrief(org, opts.keyword, {
       additionalKeywords: opts.additionalKeywords
         ? opts.additionalKeywords.split(",").map((s) => s.trim()).filter(Boolean)
         : undefined,
-      titleTag: opts.titleTag,
-      h1Heading: opts.h1,
       contentType: (opts.contentType as ContentType) || "guide",
-      communityQuestions,
       referenceSources,
     });
     console.log(`Brief created: ${brief.id}`);
@@ -197,7 +177,7 @@ program
 program
   .command("approve <articleId>")
   .description("Human sign-off: only qa_passed articles can be approved for publishing")
-  .action((articleId: string) => {
+  .action(async (articleId: string) => {
     const article = getArticle(articleId);
     if (!article) throw new Error(`Unknown article: ${articleId}`);
     if (article.status !== "qa_passed") {
@@ -207,6 +187,43 @@ program
     article.status = "approved";
     saveArticle(article);
     console.log(`Article ${articleId} approved. It can now be published.`);
+    // Fire the Directory sync as a side-effect of approve. Never blocks or
+    // reverses the approval: a failure here leaves the article approved
+    // locally and the admin can retry with `blg sync-guide <id>`.
+    const org = requireOrg(article.orgId);
+    const result = await publishGuideToCompliance(article, org);
+    console.log(formatComplianceSyncResult(result));
+  });
+
+program
+  .command("sync-guide <articleId>")
+  .option("--dry-run", "print the signed payload that would be sent, don't hit the network")
+  .description("Re-send an approved article to compliance.tricitylabs.com/api/v1/guides/sync (idempotent: upsert on external_id)")
+  .action(async (articleId: string, opts: { dryRun?: boolean }) => {
+    const article = getArticle(articleId);
+    if (!article) throw new Error(`Unknown article: ${articleId}`);
+    if (article.status !== "approved") {
+      console.log(`Refusing to sync: status is "${article.status}", not "approved". Run \`blg approve ${articleId}\` first.`);
+      return;
+    }
+    const org = requireOrg(article.orgId);
+    if (opts.dryRun) {
+      // Dry-run still makes real Gemini calls (classification + summary),
+      // and the configured image provider if any, so the output shows
+      // exactly what would be POSTed. Both cost pennies per article;
+      // worth it for the preview.
+      try {
+        const payload = await prepareCompliancePayload(article, org);
+        console.log(JSON.stringify(payload, null, 2));
+      } catch (err) {
+        console.error(`Dry-run failed to prepare payload: ${err instanceof Error ? err.message : String(err)}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const result = await publishGuideToCompliance(article, org);
+    console.log(formatComplianceSyncResult(result));
+    if (!result.ok && !result.skipped) process.exitCode = 1;
   });
 
 program
@@ -232,6 +249,23 @@ program
   });
 
 program
+  .command("carousel <articleId>")
+  .requiredOption("--out <file>", "path to write the PDF to, e.g. carousel.pdf")
+  .description(
+    "Repurposes an article's threeThings/keyTakeaways into a LinkedIn document-post carousel PDF -- see " +
+      "src/ui/linkedinCarousel.ts. No LinkedIn posting happens here; upload the resulting file yourself " +
+      "via LinkedIn's own 'Create a post' -> document option."
+  )
+  .action(async (articleId: string, opts: { out: string }) => {
+    const article = getArticle(articleId);
+    if (!article) throw new Error(`Unknown article: ${articleId}`);
+    const org = requireOrg(article.orgId);
+    const { buffer, slideCount, canonicalUrl } = await buildLinkedInCarouselPdf(article, org);
+    fs.writeFileSync(opts.out, buffer);
+    console.log(`Wrote ${slideCount}-slide carousel to ${opts.out} (links to ${canonicalUrl}).`);
+  });
+
+program
   .command("audit <url>")
   .description("Phase 3: lightweight technical SEO audit of a live URL")
   .action(async (url: string) => {
@@ -242,11 +276,79 @@ program
 program
   .command("geo")
   .requiredOption("--org <orgId>", "org id")
-  .description("Phase 4 (scaffold): simulated GEO/AEO prompt-panel check — no live LLM calls made")
+  .description(
+    "Phase 4: GEO/AEO prompt-panel check. The 'claude' leg is a real, budget-guarded API call " +
+      "if ANTHROPIC_API_KEY is set (real spend, a few cents per run); chatgpt/perplexity/gemini stay simulated " +
+      "until their own API keys exist -- see each result's own excerpt for which is which."
+  )
   .action(async (opts: { org: string }) => {
     const org = requireOrg(opts.org);
     const report = await runGeoAudit(org);
     console.log(JSON.stringify(report, null, 2));
+    const realCount = report.results.filter((r) => r.provider === "claude" && !r.excerpt.startsWith("[")).length;
+    console.log(`\n${realCount} real Claude call(s) made. chatgpt/perplexity/gemini results above remain simulated (marked [SIMULATED]).`);
+  });
+
+const searchconsole = program
+  .command("searchconsole")
+  .description("Real Google Search Console data -- requires a service account set up per README's \"Search Console setup\" section");
+
+searchconsole
+  .command("status <url>")
+  .description("Real-time indexing status for one URL, via Google's URL Inspection API (the same check Search Console's own UI runs)")
+  .action(async (url: string) => {
+    const result = await checkIndexingStatus(url);
+    console.log(JSON.stringify(result, null, 2));
+  });
+
+searchconsole
+  .command("check-all")
+  .requiredOption("--base-url <url>", "e.g. https://articles.tricitylabs.com (no trailing slash) -- same value used for `blg site build`")
+  .option("--org <orgId>", "limit to one org (default: every org's approved articles)")
+  .description(
+    "Real indexing status for every approved article's live URL, one URL Inspection call each, in sequence with a " +
+      "short delay between calls (polite to the API's per-minute rate limit, not a documented requirement). Distinguishes " +
+      "'never indexed' from 'indexed, just not matching real queries yet' -- the two look identical in Search Analytics " +
+      "data alone (both show zero rows), but only the API's own coverageState field can actually tell them apart."
+  )
+  .action(async (opts: { baseUrl: string; org?: string }) => {
+    const baseUrl = opts.baseUrl.replace(/\/$/, "");
+    const orgs = opts.org ? [requireOrg(opts.org)] : listOrgs();
+    const articles = orgs.flatMap((org) => listArticlesByOrg(org.id).filter((a) => a.status === "approved"));
+
+    console.log(`Checking ${articles.length} approved article(s) against Google's live index...\n`);
+    const results: { title: string; url: string; indexed: boolean; coverageState: string; error?: string }[] = [];
+
+    for (const article of articles) {
+      const slug = slugify(article.draft.title, 80) || article.id;
+      const url = `${baseUrl}/articles/${slug}`;
+      try {
+        const status = await checkIndexingStatus(url);
+        results.push({ title: article.draft.title, url, indexed: status.indexed, coverageState: status.coverageState });
+      } catch (e) {
+        results.push({ title: article.draft.title, url, indexed: false, coverageState: "ERROR", error: (e as Error).message });
+      }
+      // A short, deliberate pause between calls -- the URL Inspection API's
+      // real per-minute quota is low enough that a tight loop over 30+
+      // articles risks tripping it, which would surface as a real API
+      // error, not a fabricated result either way -- this just makes that
+      // less likely for a routine full-site check.
+      await new Promise((r) => setTimeout(r, 500));
+    }
+
+    const notIndexed = results.filter((r) => !r.indexed);
+    console.log(JSON.stringify(results, null, 2));
+    console.log(`\n${results.length - notIndexed.length} indexed, ${notIndexed.length} not indexed (or errored) -- see coverageState/error above for why.`);
+  });
+
+searchconsole
+  .command("performance")
+  .option("--days <n>", "how many trailing days of Search Analytics data to pull", "28")
+  .description("Real clicks/impressions/position per page from Google Search Analytics -- the strongest evidence a page is genuinely being found in search")
+  .action(async (opts: { days: string }) => {
+    const rows = await getSearchPerformance(Number(opts.days));
+    console.log(JSON.stringify(rows, null, 2));
+    console.log(`\n${rows.length} page(s) with search activity in the last ${opts.days} day(s).`);
   });
 
 const backlink = program.command("backlink").description("Phase 5: backlink exchange with mandatory editorial review");
@@ -345,6 +447,172 @@ program
     }
   });
 
+/**
+ * Reads back what got detected, not what's in the file -- deliberately
+ * calls the exact same getConfigured*() functions every real code path
+ * uses, rather than re-implementing the precedence rules (explicit env
+ * var > auto-detect from whichever key is set > fall back to mock/noop)
+ * a second time here. That's the actual point of this command: confirm
+ * what the running process picked up (from `.env.local`, `.env`, or the
+ * real shell environment) rather than just echoing file contents back,
+ * which could be stale or shadowed by a real env var of the same name.
+ * Never prints a raw key value -- only which provider won and whether a
+ * given credential is present.
+ */
+program
+  .command("config")
+  .description("Show which optional integrations (LLM, images, plagiarism check, Vercel) are actually detected")
+  .action(() => {
+    const llm = getConfiguredProvider();
+    console.log(`LLM provider:              ${llm.name}${llm.name === "mock" ? " (no ANTHROPIC_API_KEY/OPENAI_API_KEY set -- free, but not real content)" : ""}`);
+
+    const image = getConfiguredImageProvider();
+    console.log(`Image provider:             ${image.name}${image.name === "none" ? " (no PEXELS_API_KEY/PIXABAY_API_KEY set -- articles generate with zero images)" : ""}`);
+
+    const dup = getConfiguredDuplicateContentProvider();
+    console.log(`Duplicate-content check:    ${dup.name}${dup.name === "none" ? " (no COPYSCAPE_USERNAME/COPYSCAPE_API_KEY set)" : ""}`);
+
+    const ai = getConfiguredAiProbabilityProvider();
+    console.log(`AI-probability check:       ${ai.name}${ai.name === "none" ? " (no ORIGINALITY_API_KEY set)" : ""}`);
+
+    const siteDir = path.join(__dirname, "..", "site");
+    const linked = fs.existsSync(siteDir) && isVercelLinked(siteDir);
+    const hasToken = !!process.env.VERCEL_TOKEN;
+    console.log(`Vercel: linked=${linked ? "yes" : "no"}, VERCEL_TOKEN set=${hasToken ? "yes" : "no"}${linked && hasToken ? " -- deploy should work" : ""}`);
+
+    console.log(`\nBudget cap (BLG_MONTHLY_BUDGET_USD): ${process.env.BLG_MONTHLY_BUDGET_USD || "not set"}`);
+  });
+
+/**
+ * Recurring jobs, backed by node-cron. Deliberately NOT "run this
+ * arbitrary shell command on a schedule" -- each job has a fixed type
+ * ("run" or "site-build") that scheduler.ts dispatches straight to the
+ * same functions the CLI commands of the same name call. `blg schedule
+ * add-*` only registers a job; nothing fires until `blg scheduler start`
+ * is actually running (this is an in-process scheduler, not an OS one --
+ * see README "Scheduling").
+ */
+const schedule = program.command("schedule").description("Manage recurring jobs (run alongside `blg scheduler start`)");
+
+function requireValidCron(expr: string): string {
+  if (!cron.validate(expr)) {
+    throw new Error(`Invalid cron expression: "${expr}". Expected standard 5-field cron syntax, e.g. "0 8 * * 1" (every Monday 08:00).`);
+  }
+  return expr;
+}
+
+schedule
+  .command("add-run")
+  .requiredOption("--url <url>", "site to onboard on each run")
+  .requiredOption("--keyword <keyword>", "target keyword")
+  .requiredOption("--cron <expr>", "5-field cron expression, e.g. \"0 8 * * 1\" (every Monday 08:00)")
+  .option("--additional-keywords <csv>", "comma-separated extra keywords")
+  .option("--content-type <type>", "guide | comparison | listicle | faq | how_to | other", "guide")
+  .option("--description <text>", "human-readable label shown in `blg schedule list`")
+  .description("Schedule a recurring full pipeline run (onboard -> brief -> generate -> QA), same as `blg run`")
+  .action((opts: { url: string; keyword: string; cron: string; additionalKeywords?: string; contentType?: string; description?: string }) => {
+    const job: ScheduledJob = {
+      id: newId("job"),
+      type: "run",
+      cronExpression: requireValidCron(opts.cron),
+      description: opts.description || `Run ${opts.url} for "${opts.keyword}"`,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+      url: opts.url,
+      keyword: opts.keyword,
+      additionalKeywords: opts.additionalKeywords ? opts.additionalKeywords.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
+      contentType: opts.contentType || "guide",
+    };
+    saveScheduledJob(job);
+    console.log(`Scheduled ${job.id}: "${job.cronExpression}" -- ${job.description}`);
+  });
+
+schedule
+  .command("add-site-build")
+  .requiredOption("--base-url <url>", "e.g. https://articles.tricitylabs.com")
+  .requiredOption("--cron <expr>", "5-field cron expression, e.g. \"0 6 * * *\" (every day 06:00)")
+  .option("--org <orgId>", "limit to one org; defaults to all orgs")
+  .option("--description <text>", "human-readable label shown in `blg schedule list`")
+  .description("Schedule a recurring static-site rebuild from approved articles, same as `blg site build`")
+  .action((opts: { baseUrl: string; cron: string; org?: string; description?: string }) => {
+    const job: ScheduledJob = {
+      id: newId("job"),
+      type: "site-build",
+      cronExpression: requireValidCron(opts.cron),
+      description: opts.description || `Rebuild site for ${opts.baseUrl}`,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+      baseUrl: opts.baseUrl,
+      orgId: opts.org,
+    };
+    saveScheduledJob(job);
+    console.log(`Scheduled ${job.id}: "${job.cronExpression}" -- ${job.description}`);
+  });
+
+schedule
+  .command("list")
+  .description("List all scheduled jobs and their last-run result")
+  .action(() => {
+    const jobs = listScheduledJobs();
+    if (jobs.length === 0) {
+      console.log("No scheduled jobs yet -- add one with `blg schedule add-run` or `blg schedule add-site-build`.");
+      return;
+    }
+    for (const j of jobs) {
+      console.log(`\n${j.id} [${j.enabled ? "enabled" : "disabled"}] (${j.type}) -- "${j.cronExpression}"`);
+      console.log(`  ${j.description}`);
+      if (j.lastRunAt) console.log(`  Last run: ${j.lastRunAt} -> ${j.lastRunStatus} -- ${j.lastRunMessage}`);
+    }
+  });
+
+schedule
+  .command("enable <jobId>")
+  .description("Re-enable a disabled job")
+  .action((jobId: string) => {
+    const job = getScheduledJob(jobId);
+    if (!job) throw new Error(`Unknown scheduled job: ${jobId}`);
+    job.enabled = true;
+    saveScheduledJob(job);
+    console.log(`Enabled ${jobId}. It will run once \`blg scheduler start\` is (re)started.`);
+  });
+
+schedule
+  .command("disable <jobId>")
+  .description("Disable a job without deleting it")
+  .action((jobId: string) => {
+    const job = getScheduledJob(jobId);
+    if (!job) throw new Error(`Unknown scheduled job: ${jobId}`);
+    job.enabled = false;
+    saveScheduledJob(job);
+    console.log(`Disabled ${jobId}.`);
+  });
+
+schedule
+  .command("remove <jobId>")
+  .description("Permanently delete a scheduled job")
+  .action((jobId: string) => {
+    const ok = deleteScheduledJob(jobId);
+    console.log(ok ? `Deleted ${jobId}.` : `No scheduled job found with id ${jobId}.`);
+  });
+
+const scheduler = program.command("scheduler").description("Run scheduled jobs (the process that actually fires them)");
+
+scheduler
+  .command("start")
+  .description("Start the long-running scheduler: registers every enabled job with node-cron and keeps firing them until stopped")
+  .action(() => {
+    startScheduler();
+  });
+
+scheduler
+  .command("run-now <jobId>")
+  .description("Run one scheduled job immediately, outside its cron schedule -- for testing a job without waiting for its next fire time")
+  .action(async (jobId: string) => {
+    await runJobNow(jobId);
+    const job = getScheduledJob(jobId);
+    console.log(job?.lastRunStatus === "error" ? `Failed: ${job.lastRunMessage}` : `Done: ${job?.lastRunMessage}`);
+  });
+
 const verity = program.command("verity").description("Evidence-to-Narrative and Verified Case Studies (Verity add-ons)");
 
 verity
@@ -387,6 +655,24 @@ verity
   .description("Generate a Verified Case Study for a completed retrofit project")
   .action((projectId: string, opts: { addressRef: string }) => {
     const doc = generateVerifiedCaseStudy(projectId, opts.addressRef);
+    printNarrativeSummary(doc.id);
+    writeNarrativeFile(doc.id);
+  });
+
+verity
+  .command("prognosis <propertyId>")
+  .requiredOption("--address-ref <ref>", "e.g. 'Property 3' -- never a full address in this prototype")
+  .requiredOption("--end <isoDate>", "last day of the most recent monthly window to include")
+  .option("--months <n>", "how many trailing calendar months to look at", "6")
+  .description(
+    "Detect whether a property has been consistently failing across recent months and, if so, draft a qualitative 'likely scenario if unaddressed' via the configured LLM (Anthropic by default; see LLM_PROVIDER)"
+  )
+  .action(async (propertyId: string, opts: { addressRef: string; end: string; months: string }) => {
+    const months = Number(opts.months);
+    if (!Number.isInteger(months) || months < 1) {
+      throw new Error(`--months must be a positive integer, got "${opts.months}".`);
+    }
+    const doc = await generateRiskPrognosis(propertyId, opts.addressRef, opts.end, months);
     printNarrativeSummary(doc.id);
     writeNarrativeFile(doc.id);
   });
