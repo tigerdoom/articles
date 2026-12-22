@@ -70,13 +70,27 @@ export type ComplianceSyncResult =
 export async function prepareCompliancePayload(
   article: Article,
   _org: OrgProfile,
+  overrideCategory?: GuideCategorySlug,
 ): Promise<Record<string, unknown>> {
   const slug = slugify(article.draft.title, 80) || article.id;
   const articleBaseUrl = (process.env.ARTICLES_BASE_URL || DEFAULT_ARTICLE_BASE_URL).replace(/\/$/, "");
   const relatedArticleUrl = `${articleBaseUrl}/articles/${slug}`;
 
-  // 1. Classify (Gemini).
-  const categorySlug = await classifyGuideCategory(article.draft);
+  // 1. Classify.
+  //
+  // overrideCategory wins if given — the caller (typically a Phase 5
+  // category-refresh scheduled job) KNOWS the target category because
+  // the article was generated for a specific category pool. Gemini
+  // classification from article content alone can misroute when the
+  // keyword is generic ("property services" reads as compliance-
+  // consultancy to the classifier even when it originated from the
+  // other-property-services pool). Trusting the originating intent
+  // over post-hoc content inference is the safer path.
+  //
+  // When no override is passed (manual `blg run` + `blg sync-guide`,
+  // i.e. one-off human-driven work with no pre-known target), Gemini
+  // classifies from the article content as before.
+  const categorySlug = overrideCategory ?? (await classifyGuideCategory(article.draft));
 
   // 2. Summarise (Gemini). The summary IS body_markdown — this is the
   // crux of Path C: compliance.* publishes the summary, not the long
@@ -143,6 +157,7 @@ export function signCompliancePayload(rawBody: string, secret: string): { signat
 export async function publishGuideToCompliance(
   article: Article,
   org: OrgProfile,
+  overrideCategory?: GuideCategorySlug,
 ): Promise<ComplianceSyncResult> {
   const secret = process.env.GUIDES_SYNC_SECRET;
   if (!secret) {
@@ -164,7 +179,7 @@ export async function publishGuideToCompliance(
 
   let payload: Record<string, unknown>;
   try {
-    payload = await prepareCompliancePayload(article, org);
+    payload = await prepareCompliancePayload(article, org, overrideCategory);
   } catch (err) {
     return {
       ok: false,

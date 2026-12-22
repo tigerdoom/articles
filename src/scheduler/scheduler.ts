@@ -113,7 +113,13 @@ export async function runJob(job: ScheduledJob): Promise<void> {
         article.status = "approved";
         saveArticle(article);
 
-        const syncResult = await publishGuideToCompliance(article, org);
+        // Pass job.category as overrideCategory — the autonomous flow
+        // KNOWS the target category because the article was generated
+        // for this specific category's pool. Letting Gemini re-classify
+        // from the article content can misroute generic keywords (e.g.
+        // "property services" reads as compliance-consultancy to the
+        // content classifier, archiving the wrong current guide).
+        const syncResult = await publishGuideToCompliance(article, org, job.category as GuideCategorySlug);
         const syncLine = formatComplianceSyncResult(syncResult);
 
         // Only mark the keyword used when the whole pipeline (through
