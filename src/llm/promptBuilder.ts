@@ -35,6 +35,12 @@ export function buildArticleDraftPrompt(input: ArticleGenerationInput): string {
   const titleInstruction = `Write a specific, creative H1/title for the "title" field. Do NOT default to a generic "<Topic>: A Guide for <Audience>" formula, and do NOT lean on "Ultimate Guide," "Complete Guide," "Practical Guide," or "Plain-Language Guide" as a crutch suffix -- that exact shape is already overused across this site's other articles and reads as templated the moment two of them sit next to each other on an index page. Instead: name the specific reader this piece actually serves where it sharpens the title -- e.g. "for Asset Directors," "for Retrofit Contractors," "for Compliance Teams," "for Housing Association Boards" -- rather than the generic "Housing Providers" used everywhere else, and prefer leading with the real stake (a number, a deadline, a consequence, a decision, a genuine question) over the word "guide" itself. "Guide" may still appear if it's genuinely the most natural word for this specific topic, but it should never be the default scaffold.`;
   const titleTagInstruction = `Also write a concise SEO title tag for the "titleTag" field (ideally under ~60 characters) -- it may be phrased slightly differently or more compactly than the H1.`;
 
+  const trustedSourcesBlock = brief.trustedSources?.length
+    ? `\nAllowed citation URLs (real, verified UK property-compliance publishers for this topic — gov.uk, HSE, legislation.gov.uk, BSI standards, regulators). You MUST cite at least 2 of these as entries in the "sources" field, picking the ones most topically relevant to the article. Use the URL exactly as given. Do NOT invent new source URLs; if none of these fits a specific claim, cite the closest one by topic rather than fabricating.\n${brief.trustedSources
+        .map((r, i) => `  ${i + 1}. ${r.title} — ${r.url}`)
+        .join("\n")}\n`
+    : "";
+
   const referenceSourcesBlock = brief.referenceSources?.length
     ? `\nExisting content this organization already wrote and published elsewhere (e.g. a LinkedIn article) -- this is real, genuine source material, not something to invent around. Expand on it into the fuller structure required below, stay factually consistent with what it says, and do not simply restate or lightly reword it -- this needs to be a genuinely fuller, better-structured piece for the website, not a repost. If a reference has a URL, cite it as a source with a title like "Originally explored in: <reference title>" and that exact URL.\n${brief.referenceSources
         .map((r, i) => `--- Reference ${i + 1}: "${r.title}"${r.sourceUrl ? ` (${r.sourceUrl})` : ""} ---\n${r.content}`)
@@ -52,7 +58,7 @@ Return ONLY valid JSON matching this TypeScript shape, no prose outside the JSON
   "keyTakeaways": {"point": string, "detail": string}[4-6],
   "sections": {"heading": string, "content": string, "proTip"?: string}[5-7],
   "productTieIn": {"heading": string, "content": string},
-  "sources": {"title": string, "url": string}[],  // ONLY the reference-source URLs already given to you above, if any were given -- see instruction below. Otherwise an empty array.
+  "sources": {"title": string, "url": string}[2+],  // At least 2 citations. Use URLs from the "Allowed citation URLs" list above (and/or any human-pasted reference URLs); NEVER fabricate a URL. "title" should be the publication/page title, not a paraphrase.
   "internalLinks": {"anchor": string, "url": string}[5+],
   "images": {"query": string, "placement": string}[2]  // "query" is a real stock-photo search term (e.g. "damp wall UK home interior"), NOT a caption or alt text -- a real photo matching it gets resolved separately after you return this JSON, so do not describe a chart, diagram, or product screenshot here (nothing downstream can produce those honestly). placement: "after-intro" | "product-tie-in".
 }`;
@@ -66,7 +72,7 @@ Internal link targets available on the client site: ${brief.internalLinkTargets.
 Content type: write this as ${contentTypeGuidance[contentType]}, while still filling every field in the schema below.
 ${titleInstruction}
 ${titleTagInstruction}
-${referenceSourcesBlock}
+${trustedSourcesBlock}${referenceSourcesBlock}
 Write the article content per the schema below. The article must be answer-first (BLUF), careful and non-fabricated, include a distinct "Pro Tip" in at least two sections, and end with a natural (not salesy) product tie-in section.
 
 Formatting, every "content" string (sections and productTieIn): write it as 2-4 short paragraphs of 2-4 sentences each, separated by a blank line (i.e. "\n\n" between paragraphs in the JSON string value). Never return a section's content as one single unbroken paragraph, however short -- a wall of text with no breaks is a real, already-reported quality failure, not a style preference. Vary paragraph length naturally rather than making every paragraph identical.

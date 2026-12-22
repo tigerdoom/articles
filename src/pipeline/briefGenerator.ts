@@ -1,6 +1,7 @@
 import { ContentBrief, ContentType, OrgProfile, ReferenceSource } from "../types";
 import { newId, saveBrief } from "../store";
 import { buildInternalLinkTargets } from "./internalLinkSources";
+import { pickTrustedSources } from "./externalSourcePool";
 
 /**
  * Optional overrides/extensions for a brief beyond the target keyword
@@ -40,6 +41,12 @@ export function generateBrief(org: OrgProfile, targetKeyword: string, options: B
     targetKeyword,
     secondaryKeywords,
     internalLinkTargets: buildInternalLinkTargets(org),
+    // Curated allow-list of real UK compliance source URLs the LLM may
+    // cite in the `sources` field. The prompt treats this strictly: the
+    // LLM MUST cite at least 2 URLs from this list (or from the human-
+    // supplied referenceSources, if any), and MUST NOT invent other URLs.
+    // See src/pipeline/externalSourcePool.ts for topic routing.
+    trustedSources: pickTrustedSources(targetKeyword),
     wordCountTarget: 2400,
     createdAt: new Date().toISOString(),
     contentType: options.contentType || "guide",

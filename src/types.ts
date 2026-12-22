@@ -52,19 +52,6 @@ export interface OrgProfile {
 export type ContentType = "guide" | "comparison" | "listicle" | "faq" | "how_to" | "other";
 
 /**
- * A real question found being asked by real people, used as source
- * material rather than letting the LLM invent what people are asking.
- * `source` is deliberately a closed union of "reddit" only for now --
- * Quora has no public API and its terms of service prohibit scraping, so
- * it's intentionally not a supported source here. See README.
- */
-export interface CommunityQuestion {
-  question: string;
-  url: string;
-  source: "reddit";
-}
-
-/**
  * Content you already own and wrote (e.g. a LinkedIn article), pasted in
  * as real source material to expand into a fuller site article -- never
  * scraped from a third party, so there's no ToS question the way pulling
@@ -85,19 +72,20 @@ export interface ContentBrief {
   targetKeyword: string;
   secondaryKeywords: string[];
   internalLinkTargets: string[];
+  /**
+   * Curated allow-list of real UK property-compliance source URLs the
+   * LLM may cite in the article draft's `sources` field. Populated
+   * autonomously by briefGenerator.ts from
+   * src/pipeline/externalSourcePool.ts based on the target keyword.
+   * The prompt (promptBuilder.ts) treats this as the complete allowed
+   * citation set: the LLM MUST cite >=2 of these URLs and MUST NOT
+   * invent others. Distinct from referenceSources (below), which
+   * carries the organisation's own prior content for expansion.
+   */
+  trustedSources?: { title: string; url: string }[];
   wordCountTarget: number;
   createdAt: string;
-  /**
-   * Optional SERP-research inputs -- what you found on a higher-ranking
-   * competitor page. When set, these are used as explicit instructions
-   * (real LLM) or direct substitutions (mock) rather than letting the
-   * pipeline invent its own title/H1/format.
-   */
-  titleTag?: string;
-  h1Heading?: string;
   contentType?: ContentType;
-  /** Real questions sourced from Reddit (src/research/redditSource.ts), optional. */
-  communityQuestions?: CommunityQuestion[];
   /** Content you already wrote elsewhere (e.g. LinkedIn), pasted in as source material to expand on. */
   referenceSources?: ReferenceSource[];
 }
@@ -123,9 +111,42 @@ export interface InternalLink {
   url: string;
 }
 
+/**
+ * A REQUEST for an image, authored by the LLM/mock -- not the image
+ * itself. Deliberately has no altText: the model can say what it wants a
+ * photo of (`query`), but it cannot know what a real stock photo actually
+ * shows, so writing the alt text has to happen after a real photo is
+ * resolved (see ResolvedImage below), not before. `placement` is
+ * currently just an organizational label (both slots render together at
+ * the same point in the article, after "related reading"); it isn't a
+ * layout instruction that renderer.ts acts on.
+ */
 export interface ImageRef {
+  /** Search terms for a real stock-photo API, e.g. "damp wall UK home interior". Never shown to readers. */
+  query: string;
+  placement: string;
+}
+
+/**
+ * A real photo actually found and downloaded for one ImageRef, or the
+ * absence of one -- see src/images/resolveImages.ts. Deliberately never
+ * fabricated or substituted with a placeholder graphic: if no provider is
+ * configured or no good match was found, the corresponding ImageRef
+ * simply produces no ResolvedImage, and the article renders with one
+ * fewer image rather than a mislabeled or broken one.
+ */
+export interface ResolvedImage {
+  /** Site-root-relative path, e.g. "/images/article_abc123/0.jpg" -- resolves against whatever domain serves the page. */
+  url: string;
+  /** Honest description of what the photo actually shows -- from the provider's own caption/tags, not the original search query. */
   altText: string;
   placement: string;
+  provider: "pexels" | "pixabay" | "unsplash";
+  photographer?: string;
+  /** Unsplash only: link to the photographer's Unsplash profile -- Unsplash's API Terms require attributing the photographer's profile and unsplash.com separately, unlike Pexels/Pixabay. Absent for those two. */
+  photographerUrl?: string;
+  /** Credits/links back to the source page -- optional goodwill for Pexels/Pixabay, but a required attribution link for Unsplash (see src/images/unsplashProvider.ts). */
+  sourceUrl?: string;
 }
 
 /**
@@ -152,6 +173,20 @@ export interface ArticleDraft {
   sources: SourceRef[];
   internalLinks: InternalLink[];
   images: ImageRef[];
+  /**
+   * A real, verbatim excerpt pulled from user-supplied reference material
+   * (see ReferenceSource) -- optional, and mock-mode-specific in practice.
+   * A real LLM provider reads reference material and synthesizes it
+   * directly into the prose it writes (see promptBuilder.ts's
+   * referenceSourcesBlock), which is the genuinely better outcome. The
+   * mock provider can't do that -- it has no comprehension of the pasted
+   * text -- so it used to just drop the content on the floor entirely
+   * after asking the user to paste an entire article and its URL. A user
+   * called that out directly: real input, zero effect, worse than not
+   * asking. Quoting a real sentence or two verbatim is the honest middle
+   * ground: not synthesis, but not nothing either, and never invented.
+   */
+  referenceExcerpt?: { quote: string; sourceTitle: string; sourceUrl?: string };
 }
 
 export type ArticleStatus =
@@ -195,6 +230,20 @@ export interface Article {
   createdAt: string;
   /** References an id in org.authors. Unset if the org has no authors configured yet -- byline is simply omitted, never fabricated. */
   authorId?: string;
+  /** Real photos actually resolved for draft.images -- see src/images/resolveImages.ts. May be shorter than draft.images (a query with no configured provider or no good match just doesn't appear here). Baked into renderedMarkdown already; kept here too for attribution display and so buildSite.ts knows which local media files to copy. */
+  resolvedImages?: ResolvedImage[];
+  /**
+   * provider.name from getConfiguredProvider() at generation time --
+   * "mock" | "anthropic" | "openai". Exists so the dashboard and QA
+   * report can flag mock-generated articles explicitly rather than
+   * letting them look indistinguishable from real content. A user
+   * approved and published a mock-generated article without realizing
+   * it, then rightly flagged the result as reading like "a poor AI
+   * attempt at reporting basic source data" -- because that's what it
+   * was: mock mode exists to exercise the pipeline for free, not to
+   * write. Optional for articles generated before this field existed.
+   */
+  generatedBy?: string;
 }
 
 export type BacklinkStatus = "pending_review" | "approved" | "rejected";
@@ -242,4 +291,32 @@ export interface GeoAuditReport {
   runAt: string;
   results: GeoAuditResult[];
   citationRate: number; // fraction of prompts where brand was mentioned
+}
+
+/**
+ * A real, live result from Google's URL Inspection API -- the same data
+ * Search Console's own "Inspect URL" tool shows. Every field here comes
+ * straight from Google's index; nothing is inferred client-side except
+ * `indexed`, a convenience boolean derived from `verdict`/`coverageState`.
+ */
+export interface IndexingStatusResult {
+  pageUrl: string;
+  verdict: string; // "PASS" | "PARTIAL" | "FAIL" | "NEUTRAL" (Google's own inspection verdict)
+  coverageState: string; // e.g. "Submitted and indexed", "Discovered - currently not indexed"
+  indexed: boolean;
+  lastCrawlTime?: string;
+  robotsTxtState: string;
+  pageFetchState: string;
+  googleCanonical?: string;
+  userCanonical?: string;
+  checkedAt: string;
+}
+
+/** One row of real Search Analytics data for a single page, over whatever date range was requested. */
+export interface SearchPerformanceRow {
+  page: string;
+  clicks: number;
+  impressions: number;
+  ctr: number;
+  position: number;
 }
