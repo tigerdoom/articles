@@ -8,8 +8,10 @@ import { generateBrief } from "../pipeline/briefGenerator";
 import { generateArticle } from "../pipeline/articleGenerator";
 import { buildSite } from "../site/buildSite";
 import { ContentType } from "../types";
-import { saveArticle } from "../store";
+import { saveArticle, saveScheduledJob } from "../store";
 import { publishGuideToCompliance, formatComplianceSyncResult } from "../sync/compliancePublisher";
+import { pickNextKeyword } from "../pipeline/categoryKeywordPools";
+import { GuideCategorySlug } from "../sync/guideCategoryClassifier";
 
 const DEFAULT_SITE_OUT_DIR = path.join(__dirname, "..", "..", "site");
 
@@ -81,6 +83,54 @@ export async function runJob(job: ScheduledJob): Promise<void> {
           job.id,
           "success",
           `[${startedAt}] Built ${result.articleCount} article page(s), skipped ${result.skippedCount} not-yet-approved.`
+        );
+        break;
+      }
+      case "category-refresh": {
+        // Autonomous category refresh. Picks the next unused keyword
+        // from the category's pool, then runs the same flow as the
+        // "run" case — onboard, brief, generate, QA, auto-approve on
+        // pass, sync. On success, records the keyword as used on the
+        // job itself so the NEXT fire picks a different one. On
+        // failure, the keyword is NOT marked used — the next run
+        // retries it rather than silently burning a pool slot.
+        const used = job.usedKeywords ?? [];
+        const keyword = pickNextKeyword(job.category as GuideCategorySlug, used);
+
+        const org = await onboardOrg(job.url);
+        const brief = generateBrief(org, keyword, { contentType: "guide" });
+        const article = await generateArticle(org, brief);
+
+        if (article.status !== "qa_passed") {
+          recordScheduledJobRun(
+            job.id,
+            "error",
+            `[${startedAt}] category=${job.category} keyword="${keyword}" → article ${article.id} failed QA (status: ${article.status}). Keyword NOT marked used — next run will retry it.`
+          );
+          break;
+        }
+
+        article.status = "approved";
+        saveArticle(article);
+
+        const syncResult = await publishGuideToCompliance(article, org);
+        const syncLine = formatComplianceSyncResult(syncResult);
+
+        // Only mark the keyword used when the whole pipeline (through
+        // sync) actually completed. A skipped sync (missing env var)
+        // still counts the article as "shipped locally" — the operator
+        // can configure credentials and retry — so we burn the
+        // keyword on skipped too. A HARD sync error does NOT burn it.
+        if (syncResult.ok || syncResult.skipped) {
+          job.usedKeywords = [...used, keyword];
+          saveScheduledJob(job);
+        }
+
+        const outcome = syncResult.ok || syncResult.skipped ? "success" : "error";
+        recordScheduledJobRun(
+          job.id,
+          outcome,
+          `[${startedAt}] category=${job.category} keyword="${keyword}" → generated ${article.id} → approved → ${syncLine}`
         );
         break;
       }

@@ -528,6 +528,43 @@ schedule
   });
 
 schedule
+  .command("add-category")
+  .requiredOption("--category <slug>", "one of the 15 directory category slugs, e.g. retrofit-and-pas-2035")
+  .requiredOption("--url <url>", "site to onboard on each run")
+  .requiredOption("--cron <expr>", "5-field cron expression, e.g. \"0 9 1 * *\" (monthly at 09:00 on the 1st)")
+  .option("--description <text>", "human-readable label shown in `blg schedule list`")
+  .description("Schedule a monthly/weekly autonomous category refresh — picks the next keyword from the category\'s curated pool and runs the full pipeline. Recommended: monthly per category while compliance.* builds domain authority.")
+  .action((opts: { category: string; url: string; cron: string; description?: string }) => {
+    // Validate against the 15 known category slugs so a typo doesn\'t
+    // land a job that silently fails on every fire with "unknown pool".
+    const validCategories = new Set([
+      "gas-and-heating", "electrical", "fire-safety", "energy-and-epc",
+      "damp-and-mould", "asbestos", "water-hygiene", "building-surveys",
+      "property-maintenance", "lift-and-equipment-safety",
+      "environmental-health-and-safety", "compliance-consultancy",
+      "other-property-services", "retrofit-and-pas-2035",
+      "renewable-energy-and-low-carbon",
+    ]);
+    if (!validCategories.has(opts.category)) {
+      throw new Error(`Unknown category "${opts.category}". Must be one of: ${[...validCategories].join(", ")}`);
+    }
+    const job: ScheduledJob = {
+      id: newId("job"),
+      type: "category-refresh",
+      cronExpression: requireValidCron(opts.cron),
+      description: opts.description || `Category refresh: ${opts.category}`,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+      category: opts.category,
+      url: opts.url,
+      usedKeywords: [],
+    };
+    saveScheduledJob(job);
+    console.log(`Scheduled ${job.id}: "${job.cronExpression}" -- ${job.description}`);
+    console.log(`  First fire will pick the top Core keyword from the ${opts.category} pool.`);
+  });
+
+schedule
   .command("add-site-build")
   .requiredOption("--base-url <url>", "e.g. https://articles.tricitylabs.com")
   .requiredOption("--cron <expr>", "5-field cron expression, e.g. \"0 6 * * *\" (every day 06:00)")
