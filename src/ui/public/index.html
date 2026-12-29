@@ -16,6 +16,7 @@
   <section class="panel">
     <h2>1. Generate a new article</h2>
     <p class="hint">Existing org, or a new URL to onboard first. Mock content is free; real Claude output only happens if ANTHROPIC_API_KEY is set on the server, and only up to whatever BLG_MONTHLY_BUDGET_USD allows.</p>
+    <p class="hint">A keyword alone will generate but fail QA with zero sources — this is true for real (Claude) generation too, not just mock: neither will invent a citation. Add reference material below to give it something real to cite.</p>
     <form id="generate-form">
       <label>Org
         <select id="org-select"><option value="">— onboard a new URL below —</option></select>
@@ -23,47 +24,38 @@
       <label>New site URL (only if not in the list above)
         <input id="new-url" type="url" placeholder="https://example.com">
       </label>
-      <label>Target keyword
+      <label>Article topic (one phrase, not a list — e.g. "retrofit measurement and verification")
         <input id="keyword" type="text" placeholder="e.g. retrofit measurement and verification" required>
       </label>
-      <details id="serp-research">
-        <summary class="hint">Found a competitor ranking higher? Add what you saw on their page (optional)</summary>
-        <label>Additional keywords found ranking (comma-separated)
-          <input id="additional-keywords" type="text" placeholder="e.g. smart meter retrofit data, BPE housing">
-        </label>
-        <label>Title tag (their &lt;title&gt;, optional)
-          <input id="title-tag" type="text" placeholder="e.g. Retrofit M&amp;V Guide 2026 | Example Co">
-        </label>
-        <label>H1 heading (their on-page heading, optional)
-          <input id="h1-heading" type="text" placeholder="e.g. The Complete Guide to Retrofit Measurement and Verification">
-        </label>
-        <label>Content type
-          <select id="content-type">
-            <option value="guide" selected>Guide</option>
-            <option value="comparison">Comparison</option>
-            <option value="listicle">Listicle</option>
-            <option value="faq">FAQ</option>
-            <option value="how_to">How-to</option>
-            <option value="other">Other</option>
-          </select>
-        </label>
-      </details>
-      <details id="reddit-research">
-        <summary class="hint">Pull in real Reddit questions (optional, needs REDDIT_CLIENT_ID/SECRET on the server)</summary>
-        <label>
-          <input id="include-reddit" type="checkbox">
-          Search Reddit for real questions matching the keyword
-        </label>
-        <label>Restrict to one subreddit (optional)
-          <input id="reddit-subreddit" type="text" placeholder="e.g. HousingUK">
-        </label>
-      </details>
+      <p id="keyword-comma-warning" class="hint" style="display:none; color:#a94442;">This reads as a list, not a phrase — it'll get repeated verbatim in every heading and sentence ("What is X, Y, Z, and why it matters..."). Put one coherent phrase here and use "Related phrases to weave in" below for the rest.</p>
+      <label>Related phrases to weave in (optional, comma-separated)
+        <input id="additional-keywords" type="text" placeholder="e.g. smart meter retrofit data, BPE housing">
+      </label>
+      <p class="hint">Real effect, not decoration: the model is instructed to naturally work at least 3 of these into headings, sentences, or internal-link text — the QA report shows exactly which ones made it in under "Secondary keywords used in article."</p>
+      <label>Content type
+        <select id="content-type">
+          <option value="guide" selected>Guide</option>
+          <option value="comparison">Comparison</option>
+          <option value="listicle">Listicle</option>
+          <option value="faq">FAQ</option>
+          <option value="how_to">How-to</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
       <details id="reference-material">
-        <summary class="hint">Expand something you already wrote (e.g. a LinkedIn article) instead of starting from scratch</summary>
+        <summary class="hint">Add source material (recommended) — expand something you already wrote, e.g. a LinkedIn article, instead of starting from scratch</summary>
+        <label>Fetch from a URL on your own site (optional — fills in the two fields below for you)
+          <input id="fetch-url" type="url" placeholder="https://tricitylabs.com/retrofit-evidence">
+        </label>
+        <div style="display:flex; gap:0.5rem; align-items:center; margin-bottom:0.75rem;">
+          <button type="button" id="fetch-url-btn">Fetch</button>
+          <span id="fetch-url-status" class="hint"></span>
+        </div>
+        <p class="hint">Only works for your own domain and other freely-fetchable pages — NOT LinkedIn, Facebook, Instagram, X/Twitter, TikTok, or Threads. Those platforms' own terms prohibit automated fetching even of your own posts, so for those, paste the text below by hand instead — reading a page and typing what you see isn't "automated access," it's just how you're using your own browser.</p>
         <label>Reference title
           <input id="reference-title" type="text" placeholder="e.g. the title of your LinkedIn article">
         </label>
-        <label>Reference content (paste the full text)
+        <label>Reference content (paste the full text, or use Fetch above)
           <textarea id="reference-content" rows="8" placeholder="Paste the article text here..."></textarea>
         </label>
         <label>Original URL (optional, cited as a source on the new article)
@@ -82,6 +74,7 @@
   <section class="panel">
     <h2>2. Review &amp; approve</h2>
     <div id="org-filter"></div>
+    <input id="review-search" type="search" placeholder="Search articles by title (searches all of them, not just the recent ones shown below)…">
     <div id="articles-list">loading…</div>
   </section>
 
@@ -95,10 +88,28 @@
       <label>Org (leave as "All orgs" and demo/test content ships alongside real content)
         <select id="build-org-select"><option value="">All orgs</option></select>
       </label>
-      <button type="submit">Build site/</button>
-      <button type="button" id="deploy-btn">Deploy to Vercel</button>
+      <div class="button-row">
+        <button type="submit">Build site</button>
+        <button type="button" id="deploy-btn">Deploy to Vercel</button>
+      </div>
     </form>
     <div id="build-status"></div>
+  </section>
+
+  <section class="panel">
+    <h2>4. Search visibility</h2>
+    <p class="hint">Real data from Google Search Console -- requires a service account set up per the README's "Search Console setup" section. Nothing here is estimated or simulated: a page with no rows genuinely has zero recorded clicks/impressions from Google.</p>
+    <form id="indexing-check-form">
+      <label>Check one URL's live indexing status
+        <input id="indexing-check-url" type="url" placeholder="https://articles.tricitylabs.com/articles/...">
+      </label>
+      <button type="submit">Check indexing status</button>
+    </form>
+    <div id="indexing-check-result"></div>
+    <div class="button-row" style="margin-top:1rem;">
+      <button type="button" id="load-performance-btn">Load search performance (last 28 days)</button>
+    </div>
+    <div id="performance-result"></div>
   </section>
 </main>
 

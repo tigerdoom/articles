@@ -149,11 +149,7 @@ folder so you can see the shape without running anything first.
 blg onboard <url>              crawl + extract brand profile -> org id
 blg brief --org <id> --keyword "..."   build a content brief -> brief id
   [--additional-keywords "a, b, c"]  keywords found ranking on a competitor page
-  [--title-tag "..."]                exact SEO <title> to use, e.g. copied from a competitor
-  [--h1 "..."]                       exact on-page H1 to use
   [--content-type guide|comparison|listicle|faq|how_to|other]  default: guide
-  [--include-reddit]                 pull in real Reddit questions -- see "Reddit-sourced questions" below
-  [--reddit-subreddit "HousingUK"]   restrict the Reddit search to one subreddit
 blg generate --brief <id>      LLM draft -> structured render -> QA gate
 blg qa <articleId>             re-print a QA report
 blg approve <articleId>        human sign-off (required before publish)
@@ -166,11 +162,21 @@ blg onboard-manual <jsonFile>   register an org from JSON, for sites the crawler
 Article structure enforced by the QA gate (`src/pipeline/qa.ts`) maps
 directly to the checklist in `BLG_Build_Spec.docx` §4.2: BLUF opening,
 "three things to know," a Key Takeaways table, a full TOC, 5+ sections
-with at least one Pro Tip, 3+ named sources, 3+ internal links, alt text
+with at least one Pro Tip, 1+ named source, 3+ internal links, alt text
 on every image, a non-salesy product tie-in, a word count within range
 of the 2,400-word target, and the company legal notice (see below). An
 article can only move past `draft` to `qa_passed` by clearing every
 *blocking* check.
+
+Named sources are real ones only — 1+, not 3+ (recalibrated from an
+earlier version that only ever passed because three fixed, fabricated
+citation URLs were hardcoded into every article; those are gone). Sources
+only ever come from reference material you supply (`--reference-file`);
+neither the mock provider nor the real-LLM prompt is allowed to invent
+one, so a topic with no reference material generates with zero sources
+and correctly fails this check — that's expected, not a bug. Add
+reference material for that keyword, or approve knowing it needs a source
+added manually before publishing.
 
 **Compliance: every article carries a fixed legal/trademark notice.**
 `src/legalNotice.ts` is the single source of truth:
@@ -251,9 +257,99 @@ keyword-based industry classifier, nav links as internal-link candidates.
 Good enough to unblock the pipeline. Review the extracted `OrgProfile`
 before trusting it for a real client, especially industry/tone.
 
-**Known non-blocking gap:** there is no plagiarism/originality API wired
-up. The QA report always lists this check as outstanding (not silently
-passed) so nobody mistakes "not implemented" for "verified original."
+**Duplicate-content and AI-probability checks (`src/qa/`).** Two
+independent, pluggable checks, wired the same way as the LLM providers
+(explicit env var or auto-detect, falling back to a no-op so the QA gate
+behaves exactly as before with zero external accounts):
+
+- **Duplicate-content check** (Copyscape) — a real literal plagiarism
+  search against the live web. Set `COPYSCAPE_USERNAME` and
+  `COPYSCAPE_API_KEY` (from copyscape.com/premium.php) to turn it on.
+  Once configured, this check becomes **blocking**: an article whose
+  matched-content percentage exceeds `COPYSCAPE_MAX_MATCH_PERCENT`
+  (default 15 — a starting point, not a validated editorial standard)
+  cannot reach `qa_passed`. Uses Copyscape's own published per-word
+  pricing formula for the pre-call budget estimate, and logs the *actual*
+  cost their response returns, same discipline as the LLM providers.
+- **AI-generation-probability check** (Originality.ai) — set
+  `ORIGINALITY_API_KEY` to turn it on. This is **always non-blocking**,
+  on purpose: every article this pipeline produces is LLM-drafted by
+  design, so "this reads as AI-written" is not a failure condition here —
+  it's an editorial signal for the human reviewer, not a gate. Only the
+  well-documented AI-detection endpoint is implemented; Originality.ai's
+  separate plagiarism endpoint was not implemented because its exact
+  request/response shape wasn't reliably confirmable in this session —
+  Copyscape covers literal duplicate-content detection instead.
+
+Both checks fail **closed**, not open: if a configured provider errors
+(rate limit, network issue) partway through, the article is still saved
+(the LLM draft that was already generated and paid for is never
+discarded) but the duplicate-content check is marked failed/blocking
+until it can be re-run successfully, rather than silently waved through.
+With neither configured, the QA report still lists both as outstanding
+(not silently passed) so nobody mistakes "not implemented" for "verified
+original" — see `originality_proof.ts` for a scripted demonstration of
+the unconfigured behavior and the shared budget guard.
+
+**Images (`src/images/`).** Same pluggable-provider pattern again: an
+explicit `IMAGE_PROVIDER` env var wins, otherwise auto-detect from
+whichever key is set (Unsplash first, then Pexels, then Pixabay), falling
+back to a no-op that resolves zero images rather than a broken or
+fabricated one.
+
+- **Unsplash** — set `UNSPLASH_ACCESS_KEY` (free "Demo" tier, 50
+  requests/hour, from unsplash.com/oauth/applications; Unsplash approves
+  a higher-volume "Production" tier on request once you need it). Tends
+  to return more relevant matches on an ambiguous query than Pixabay's
+  weaker semantic search (which can surface an odd off-topic result --
+  e.g. a teddy bear or a snail for a query that had nothing to do with
+  either). **Unlike Pexels/Pixabay, Unsplash's API Terms
+  (unsplash.com/api-terms) make attribution and a "download tracking"
+  ping mandatory, not just good practice** — both handled automatically
+  in `src/images/unsplashProvider.ts`: the rendered credit line links
+  both the photographer's Unsplash profile and unsplash.com itself (with
+  required UTM params), and a tracking request fires to the photo's
+  `download_location` endpoint the moment it's actually used.
+- **Pexels** — set `PEXELS_API_KEY` (free, from pexels.com/api). Better
+  per-photo metadata than Pixabay (a real `alt` description, not just
+  tags) if you're choosing between those two.
+- **Pixabay** — set `PIXABAY_API_KEY` (free, from pixabay.com/api/docs).
+  Used if neither of the above is configured.
+
+Pexels and Pixabay are free for commercial use with no attribution
+required under their own published terms (checked 2026-08-14) —
+attribution is still included in the rendered article (`*Photo by X via
+Pexels ([source](...))*`) as good practice, not because either license
+requires it.
+
+The LLM/mock draft only ever writes a search **query** per image slot
+(`{query, placement}` in `types.ts`), never the alt text — it has no way
+of knowing what a real photo actually shows. `articleGenerator.ts` calls
+`resolveArticleImages()` right after the draft is produced, which
+downloads the best real match into `data/media/<articleId>/` once, at
+generation time; every later `blg site build` copies from that local
+cache rather than re-querying the provider, so a site build works fully
+offline and can't be affected by a provider outage or rate limit.
+
+There are deliberately only **two** image slots per article now, not
+three. The old third slot asked for "a chart comparing approaches to
+{keyword}" — nothing in this pipeline has real data behind a generic
+keyword article to chart, so generating one would mean fabricating data,
+exactly what `groundingCheck.ts` and the guardrails elsewhere exist to
+prevent. A "product screenshot" slot was dropped too, for the same
+reason in a different shape: this pipeline has no access to Tricity Labs'
+actual product UI, and labeling a stock photo as a screenshot of a real
+product would be actively misleading. Both remaining slots are honestly
+described stock photography — one after the intro, one alongside the
+product tie-in section — with alt text pulled from the provider's own
+description, never invented.
+
+If neither key is set, articles generate with zero images and a
+non-blocking QA note ("0/2 resolved — set PEXELS_API_KEY or
+PIXABAY_API_KEY"). This never blocks `qa_passed`, on the same reasoning
+as the duplicate-content/AI-probability checks above: an external
+integration being unconfigured is a normal, fully-supported state, not a
+defect in the article itself.
 
 **Author bylines / E-E-A-T.** Every org can carry real, named authors —
 `blg set-authors <orgId> <jsonFile>` sets them from a JSON array of
@@ -271,17 +367,9 @@ what's currently configured. Existing articles generated before an author
 was set keep their original (no-byline) state until regenerated.
 
 **Competitor SERP research → brief.** If you look up a keyword and find a
-competitor outranking you, you can feed what you see on their page
-straight into the brief instead of letting the pipeline invent its own
-title/H1/format:
+competitor outranking you, you can feed what you found ranking on their
+page into the brief:
 
-- `titleTag` / `h1Heading` — set either or both to use exact wording
-  instead of an auto-generated title. They're deliberately separate
-  fields: the SEO `<title>` tag (what shows in the SERP and browser tab)
-  and the on-page H1 (what the reader sees) often differ slightly in a
-  well-optimized page, and now the pipeline supports that split —
-  `site/render.ts` uses `titleTag` for `<title>`/`og:title` and falls
-  back to the H1 for articles generated before this field existed.
 - `additionalKeywords` — merged ahead of the auto-derived secondary
   keywords, so you can hand it the actual keyword variants a competitor
   is ranking for.
@@ -293,58 +381,12 @@ title/H1/format:
   this shapes tone and structure within that template rather than
   forking it per type.
 
-The dashboard's "Generate a new article" panel has a collapsed "Found a
-competitor ranking higher?" section with the same four fields. All are
-optional — leave them blank and the pipeline behaves exactly as before.
-
-**Reddit-sourced questions.** `src/research/redditSource.ts` searches
-Reddit for real, live posts matching your keyword, filters down to
-question-shaped titles, and ranks them by score. When enabled, up to 5 of
-these get fed into the brief as `communityQuestions` — the LLM is
-instructed to directly answer at least two of them and cite the real
-thread as a source; mock mode does the same thing with template text, so
-you can see the whole path work without a real LLM key. This is
-deliberately Reddit-only, not Quora: Reddit has an official API, Quora
-does not and its terms of service prohibit scraping — building against
-that would have cut directly against everything else this platform
-stands for (sourced claims, independence, the compliance notice on every
-article).
-
-Setup:
-
-1. Create a free "script" app at <https://www.reddit.com/prefs/apps> — no
-   Reddit posting/account activity needed, just read access. This gives
-   you a client ID and client secret.
-2. Set them as environment variables (never paste these into chat):
-   ```powershell
-   $env:REDDIT_CLIENT_ID = "your-client-id"
-   $env:REDDIT_CLIENT_SECRET = "your-client-secret"
-   ```
-3. Use `--include-reddit` on the CLI, or tick the checkbox in the
-   dashboard's "Pull in real Reddit questions" section.
-
-> **Read before enabling at any real volume.** As of Reddit's June 2026
-> "Responsible Builder Policy," explicit approval is required before
-> accessing their data at all, and *commercial* use — which this is, since
-> the output feeds a business's content pipeline — needs a separate paid
-> agreement (Reddit's published rate as of writing: $0.24 per 1,000
-> calls), with manual approval that Reddit says typically takes 2–4
-> weeks. The unapproved free tier is scoped to personal/non-commercial
-> use and capped at 100 queries/minute. This module is built and correct
-> against Reddit's documented API, but I'd confirm your actual use
-> qualifies under Reddit's current terms (linked from
-> reddit.com/prefs/apps) before pointing it at real volume — this isn't
-> legal advice, and Reddit's terms are the authority here, not this
-> README.
-
-I couldn't test the live, credentialed call from this environment (no
-network route out to reddit.com from the sandbox this was built in — the
-same restriction hit earlier with Vercel and the tricitylabs.com crawl).
-I proved the auth flow, search request, question-filtering, and
-score-ranking logic against a mocked Reddit response instead, and proved
-the brief → mock-article path end-to-end with real-shaped question data —
-both passed. The live call against your actual credentials still needs a
-first real run on your machine to confirm.
+Both are optional — leave them blank and the pipeline behaves exactly as
+before. (An earlier version of this also let you set an exact `titleTag`/
+`h1Heading` override and pull in real Reddit questions as source material
+via `src/research/redditSource.ts` — both were removed as not pulling
+their weight for how this is actually used; the mock/LLM pipeline still
+always writes its own title and H1.)
 
 **Repurposing content you already wrote (e.g. a LinkedIn article).**
 LinkedIn has no open API for reading already-published articles the way
@@ -387,19 +429,38 @@ call and the outside world:
   no blocking: this is opt-in, not a default limit you have to fight.
 - **After** a call: `recordUsage()` logs the *actual* token counts from
   the API response (never the estimate) to `data/llm-usage.json`, which
-  is what every cost figure downstream is computed from.
+  is what every cost figure downstream is computed from. Non-token
+  providers (Copyscape) use the sibling `recordFlatUsage()` instead,
+  logging a real dollar figure read off the response rather than a
+  token-based estimate — see qa/copyscapeProvider.ts.
 
 ```bash
 export ANTHROPIC_API_KEY="sk-ant-..."      # never commit this, never paste it into a file in this repo
-export BLG_MONTHLY_BUDGET_USD="20"          # optional -- omit for log-only, no enforcement
+export BLG_MONTHLY_BUDGET_USD="20"          # optional -- omit for log-only, no enforcement; shared across LLM + Copyscape + Originality.ai
 
-blg usage                                   # month-to-date spend, by provider
+export COPYSCAPE_USERNAME="..."             # optional -- turns on the blocking duplicate-content check
+export COPYSCAPE_API_KEY="..."
+export ORIGINALITY_API_KEY="..."            # optional -- turns on the non-blocking AI-probability signal
+
+export PEXELS_API_KEY="..."                 # optional -- real stock photos instead of zero images; free, no cost, not part of the $ budget above
+export PIXABAY_API_KEY="..."                # optional -- used if PEXELS_API_KEY isn't set
+
+blg usage                                   # month-to-date spend, by provider (LLM + Copyscape + Originality.ai combined)
 ```
 
-`.env` and `.env.*` are already git-ignored if you use a dotenv-style
-workflow — but this codebase doesn't load one automatically (no `dotenv`
-dependency), so `export` the variables in your shell or your process
-manager's env config, not a file inside the repo.
+Copy `.env.local.example` to `.env.local` (already git-ignored) and fill
+in real values there instead of `export`-ing them every session — every
+`blg` command (including `blg ui`) loads it automatically on startup (see
+`src/envFile.ts`), no `dotenv` dependency needed, and a real `$env:VAR`
+set in your shell still overrides whatever's in the file. Put it at the
+project root, not inside `site/` — that folder is build output, wiped and
+regenerated by `blg site build`, and nothing reads env files from there
+(`site/.env.local` is the Vercel CLI's own file, created by `vercel link`,
+unrelated to this one).
+
+Run `blg config` any time to see what actually got picked up (provider
+names only, never the raw key values) — useful right after editing
+`.env.local` to confirm it took effect without generating a real article.
 
 Pricing is a hardcoded table in `src/llm/pricing.ts` (Anthropic rates,
 checked August 2026 — Sonnet 5 $3/$15 per million input/output tokens,
@@ -409,10 +470,14 @@ close estimates, not an invoice. `budget_proof.ts` is a scripted
 demonstration of the guardrail actually blocking a call, run it with
 `npx tsx budget_proof.ts`.
 
-Only `anthropicProvider.ts` is wired into the guardrail today. If you add
-another real provider (OpenAI/Perplexity/Google for the GEO monitor, see
-Phase 4 below), route it through the same `assertWithinBudget()` /
-`recordUsage()` pair — the tracker is provider-agnostic already.
+`anthropicProvider.ts`, `openaiProvider.ts`, `copyscapeProvider.ts`, and
+`originalityAiProvider.ts` are all wired into the guardrail today, all
+sharing the same `data/llm-usage.json` ledger and the same
+`BLG_MONTHLY_BUDGET_USD` cap. If you add another real provider
+(Perplexity/Google for the GEO monitor, see Phase 4 below), route it
+through the same `assertWithinBudget()` / `recordUsage()` (token-based)
+or `recordFlatUsage()` (flat-dollar) pair — the tracker is
+provider-agnostic already.
 
 ## Publishing to a real subdomain (e.g. articles.tricitylabs.com)
 
@@ -481,6 +546,40 @@ real implementations, posted as **drafts** on the target side, not
 auto-published live. Shopify/Webflow/Wix are named in
 `src/connectors/publisher.ts` but intentionally not implemented yet.
 
+## Scheduling (`src/scheduler/`, backed by `node-cron`)
+
+```bash
+blg schedule add-run --url <url> --keyword "..." --cron "0 8 * * 1"       # every Monday 08:00
+blg schedule add-site-build --base-url <url> --cron "0 6 * * *"           # every day 06:00
+blg schedule list
+blg schedule enable <jobId> / blg schedule disable <jobId> / blg schedule remove <jobId>
+
+blg scheduler start              # long-running: fires every ENABLED job on its cron schedule
+blg scheduler run-now <jobId>    # run one job immediately, without waiting for its next fire time
+```
+
+A scheduled job is deliberately **not** "run this arbitrary shell command
+on a timer" — each job has a fixed `type` (`"run"` or `"site-build"`,
+`src/scheduler/types.ts`), and `scheduler.ts`'s `runJob()` dispatches
+each one straight to the exact same functions the CLI commands of the
+same name call (`onboardOrg` → `generateBrief` → `generateArticle` for
+`"run"`; `buildSite` for `"site-build"`) — not a re-parsed copy of the
+CLI, same "one implementation, multiple entry points" rule as the
+dashboard. Every run (success or failure) is recorded on the job itself,
+so `blg schedule list` shows real history, not just what's registered,
+and one job failing is logged and skipped rather than crashing the whole
+process and silently taking every other job down with it.
+
+**This is an in-process scheduler, not an OS-level one** — jobs only
+fire while `blg scheduler start` is actually running. On Windows, keep it
+alive with a dedicated terminal window, a process manager (pm2, NSSM), or
+a Task Scheduler entry configured to restart it if it stops; there's no
+built-in daemonization here. `node-cron` v4 requires **Node.js 20+**
+(see `package.json`'s `engines` field) — it's the one dependency this
+prototype added that a plain `fetch()` call genuinely couldn't replace;
+everything else new in this pass (Copyscape, Originality.ai) reuses the
+existing `fetch`/`undici` stack, same reasoning as the LLM providers.
+
 ## Phase 3 — Technical audit (real, lightweight)
 
 ```
@@ -492,17 +591,92 @@ description, viewport tag, at least one JSON-LD block, `robots.txt`,
 `sitemap.xml`, and a single-request response time. Not a Lighthouse
 replacement — a cheap first pass, as planned.
 
-## Phase 4 — GEO/AEO monitor (scaffolded, simulated)
+## Search Console — real indexing status & search performance
+
+```
+blg searchconsole status <url>
+blg searchconsole performance [--days 28]
+```
+
+Also available in the dashboard as "4. Search visibility". Both commands
+make real, live calls to Google Search Console's API — this is the actual
+answer to "has Google picked this article up," not an inference from the
+page's own markup (that's what `blg audit` checks — indexable, not
+indexed). `status` runs the same URL Inspection check Search Console's own
+"Inspect URL" box does: real verdict, coverage state, and last-crawl time.
+`performance` pulls real Search Analytics data — clicks, impressions,
+CTR, and average position per page. An empty result from either is a real
+zero from Google, not a bug.
+
+Requires a one-time manual setup this tool can't do on your behalf
+(creating cloud accounts, granting API access, or logging a browser into
+someone's Google account are all outside what an assistant can do for
+someone). Two ways to authenticate — pick one:
+
+### Option A — your own Google login via `gcloud` (recommended, no service account)
+
+Newer Google Cloud orgs increasingly enforce a policy that blocks service
+account key downloads entirely (`iam.disableServiceAccountKeyCreation` —
+if you hit "Service account key creation is disabled" while trying Option
+B below, that's this). This path avoids service accounts altogether by
+authenticating as your own Google account instead — the same "let the
+platform's own official CLI handle login" approach `deploy.ps1` already
+uses for Vercel, rather than a token that can be blocked or misconfigured.
+Since you're presumably already an owner of the verified property (you
+verified it), there's no separate "grant access" step either.
+
+1. **Install the Google Cloud CLI** if you don't have it: [cloud.google.com/sdk/docs/install](https://cloud.google.com/sdk/docs/install) (Windows installer, a few minutes). Run this on your own PC, in a normal PowerShell window — **not** the browser-based "Cloud Shell" inside Google Cloud Console. Cloud Shell is its own separate temporary VM in Google's cloud; anything it logs into stays on that VM, not on the machine that actually runs `blg`, so credentials created there are invisible to this project.
+2. **Run this once**, in that PowerShell window:
+   ```
+   gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/webmasters.readonly
+   ```
+   (`cloud-platform` has to be in the list too — `gcloud` requires it whenever `--scopes` is passed explicitly, even though this integration doesn't otherwise touch cloud-platform APIs.) A browser window opens — log in with the same Google account that verified `articles.tricitylabs.com` in Search Console, and approve.
+3. **Set the site URL in `.env.local`** (already there, pre-filled with a best guess):
+   ```
+   GOOGLE_SEARCH_CONSOLE_SITE_URL=https://articles.tricitylabs.com/
+   ```
+   Must exactly match the property identifier shown in Search Console's own property-selector dropdown (top-left of its dashboard) — a URL-prefix property uses the full URL with trailing slash (the pre-filled guess above); a Domain property (shown with a globe icon, just the bare domain) uses `sc-domain:tricitylabs.com` instead.
+4. `npm install` once (adds `google-auth-library`), then `blg searchconsole status https://articles.tricitylabs.com/` to confirm it's wired up.
+
+### Option B — service account with a JSON key
+
+Only works if your Cloud org allows service account key creation (Option A
+sidesteps this restriction entirely, so try that first if this fails).
+
+1. **Create a Google Cloud project.** [console.cloud.google.com](https://console.cloud.google.com) → create a new project (any name, e.g. "tricitylabs-blg").
+2. **Enable the Search Console API.** In that project, go to "APIs & Services" → "Library", search for "Google Search Console API", and enable it.
+3. **Create a service account.** "APIs & Services" → "Credentials" → "Create Credentials" → "Service account". Any name (e.g. "search-console-reader") — no IAM roles need to be granted at the project level.
+4. **Create a JSON key for it.** Open the new service account → "Keys" tab → "Add Key" → "Create new key" → JSON. This downloads a file — treat it like a password, never commit it or paste it into chat.
+5. **Save that file** as `secrets/google-search-console-key.json` in this project (the `secrets/` folder is gitignored).
+6. **Grant that service account access in Search Console itself.** In [search.google.com/search-console](https://search.google.com/search-console), select the `articles.tricitylabs.com` property → Settings → "Users and permissions" → "Add user" → paste the service account's email (looks like `search-console-reader@tricitylabs-blg.iam.gserviceaccount.com`, shown on its Cloud Console details page) → "Restricted" permission is enough (read-only).
+7. **Set both env vars in `.env.local`:**
+   ```
+   GOOGLE_SEARCH_CONSOLE_KEY_FILE=./secrets/google-search-console-key.json
+   GOOGLE_SEARCH_CONSOLE_SITE_URL=https://articles.tricitylabs.com/
+   ```
+8. `npm install` once (adds `google-auth-library`), then `blg searchconsole status https://articles.tricitylabs.com/` to confirm it's wired up.
+
+Leaving `GOOGLE_SEARCH_CONSOLE_SITE_URL` unset, or having neither a key
+file nor a completed `gcloud` login, surfaces a clear "not configured"
+error (409 in the dashboard, a thrown error on the CLI) rather than a fake
+result — see `src/searchconsole/searchConsoleClient.ts`.
+
+## Phase 4 — GEO/AEO monitor (real for Claude, simulated for the rest)
 
 ```
 blg geo --org <id>
 ```
 
-Builds a category-relevant prompt panel and reports per-provider results
-— but `src/geo/geoMonitor.ts` never makes a live call to ChatGPT, Claude,
-Perplexity, or Gemini. Every result is explicitly marked `[SIMULATED]`.
-Wire in real provider calls when you're ready to spend API budget on it;
-the report shape won't need to change.
+Builds a category-relevant prompt panel and reports per-provider results.
+The `claude` leg makes a real, budget-guarded call to the Anthropic API
+whenever `ANTHROPIC_API_KEY` is set (see the spend guardrail section above
+— same shared monthly cap article generation uses). `chatgpt`,
+`perplexity`, and `gemini` stay simulated until their own API keys exist;
+every simulated result is explicitly marked `[SIMULATED]` so it can't be
+mistaken for a real citation check. This measures whether the org's brand
+gets mentioned for relevant industry questions — a different, complementary
+signal to Search Console's indexing/impressions data above: one is about
+appearing in classic search, the other is about being cited in AI answers.
 
 ## Phase 5 — Backlink exchange (scaffolded last, review gate is real)
 
@@ -535,9 +709,9 @@ platform-wide manual-action penalty would hit every tenant simultaneously,
 which is a bad trade for a company (like Tricity Labs) whose credibility
 positioning depends on being independently trustworthy.
 
-## Verity add-ons — Evidence-to-Narrative & Verified Case Studies
+## Verity add-ons — Evidence-to-Narrative, Verified Case Studies & Risk Prognosis
 
-Two additional capabilities, under `src/verity/`, built on top of Verity's
+Three additional capabilities, under `src/verity/`, built on top of Verity's
 own measured data rather than on the marketing-content pipeline above.
 These are intentionally a different pattern from Phase 1: no LLM is
 involved in producing the numbers, ever. A deterministic insights layer
@@ -546,16 +720,59 @@ interpolate numbers that came from that layer; and a grounding check
 verifies that after the fact.
 
 ```bash
-npx tsx src/verity/generateSampleData.ts   # writes data/verity-sample.json (synthetic, seeded)
+npx tsx src/verity/generateSampleData.ts   # writes data/verity-sample.json (synthetic, seeded, 6 months of monthly-drifting data for prop_2-5)
 
 blg verity board-report <portfolioId> --start <iso> --end <iso>
 blg verity funding-submission <portfolioId> --start <iso> --end <iso>
 blg verity tenant-comms <propertyId> --start <iso> --end <iso> --address-ref "Property N"
 blg verity case-study <projectId> --address-ref "Property N"
+blg verity prognosis <propertyId> --address-ref "Property N" --end <iso> [--months 6]
 blg verity approve <docId>
 blg verity list [docType]
 blg verity show <docId>
 ```
+
+### Risk Prognosis — "is this property consistently failing, and what happens if nothing changes"
+
+`blg verity prognosis <propertyId>` is the one place in this codebase an
+LLM is used to draft prose that ends up in a board document, so it's
+worth being explicit about what "learn" means here and what doesn't
+happen:
+
+- **No training, no memory, no model.** `src/verity/trend.ts` slices a
+  property's readings into consecutive calendar-month windows and
+  re-applies the exact same deterministic risk score already used for
+  the board-report ranking (`insights.ts`'s `scoreWindowRisk`) to each
+  one. "Consistently failing" = that score has been > 0 for
+  `SUSTAINED_RISK_STREAK_THRESHOLD` (2) or more consecutive months. Same
+  input always produces the same trend, every run — nothing is trained,
+  tuned, fine-tuned, or persisted between calls.
+- **The LLM is only called once a property already qualifies.** Below
+  the sustained-risk threshold, `generateRiskPrognosis()` returns a
+  fully templated document and never touches the network or spends a
+  token — most properties, most months, should cost nothing to check.
+- **Provider choice matches the rest of the codebase**: `LLM_PROVIDER`
+  env var, or auto-detect preferring Anthropic
+  (`src/llm/adapter.ts::getConfiguredProvider`), falling back to a
+  deterministic `MockProvider` implementation with zero external
+  accounts needed — `blg verity prognosis` is fully exercisable today
+  without any API key.
+- **The model never produces a number.** `buildRiskPrognosisPrompt()`
+  (`src/llm/promptBuilder.ts`) hands the model only the already-computed
+  month-by-month trend and instructs it to write hedged, qualitative
+  prose ("is commonly associated with," never "will cause") without
+  inventing any new figure, diagnosing a medical condition, or
+  recommending a contractor. `groundingCheck.ts` then rejects the
+  document outright if the model's prose contains any number not already
+  in the trend table, and a new **risk-overreach guardrail**
+  (`riskOverreachGuardrail.ts`) rejects certainty/diagnosis language,
+  alongside the existing independence guardrail (no contractor
+  endorsement) — both scoped to just the model's own text, not Tricity
+  Labs' fixed disclaimer copy. See `guardrail_proof.ts` for a scripted
+  demonstration of all three checks, including this one.
+- Like every other Verity document, this only ever reaches
+  `ready_for_review` automatically — `blg verity approve` is still a
+  separate, explicit human action.
 
 Try it: `blg verity case-study project_1 --address-ref "Property 1"` against
 the included sample data produces a full pre/post retrofit case study from
@@ -601,11 +818,14 @@ regenerated or hand-edited and re-checked first.
 
 - No connection to a real Verity sensor pipeline — everything runs
   against the synthetic fixture.
-- No optional "LLM prose polish" pass is wired in yet, on purpose: adding
-  one safely means running it strictly after the grounding check, on
-  prose only, then re-running the grounding check on its output before
-  trusting it. The seam exists (`llm/adapter.ts`) but nothing in
-  `src/verity` calls it yet.
+- The `llm/adapter.ts` seam is now used by one Verity feature (Risk
+  Prognosis — see above), gated the way this note always said it would
+  need to be: only after a property is already deterministically
+  classified as consistently failing, producing hedged prose only, with
+  the grounding check and a new risk-overreach guardrail re-verified on
+  the output afterward, never trusted upfront. Board reports, funding
+  submissions, tenant comms, and case studies still have zero LLM
+  involvement of any kind.
 - No document delivery — approved documents sit in `output-narratives/`
   as markdown; there's no funder-portal integration, no board-paper
   formatting to a real template, no tenant-comms send mechanism.
@@ -624,13 +844,18 @@ blog.tricitylabs.com) later is a one-file change.
 
 ## What's deliberately not here
 
-- No scheduling/cron for recurring publishing (Phase 2 roadmap item).
 - No competitor/SERP keyword discovery — target keywords are a human
   input to `blg brief` today; BLG's own automatic keyword discovery is an
   external-data-API dependency this prototype doesn't have.
-- No real LLM spend, no real GEO-provider spend, no real plagiarism-API
-  spend — all three are wired-for but not turned on, so nothing in this
-  codebase can generate a bill without you deciding to add a key.
-#   a r t i c l e s  
- #   a r t i c l e s  
- 
+- No real LLM spend, no real GEO-provider spend, no real plagiarism/AI-
+  detection-API spend — all are wired-for but not turned on, so nothing
+  in this codebase can generate a bill without you deciding to add a key.
+- No OS-level/daemonized scheduling — `blg scheduler start` (see
+  "Scheduling" above) is an in-process `node-cron` scheduler that only
+  fires jobs while it's running; wrapping it as a real Windows service or
+  cron-managed daemon is left to your process manager of choice.
+- Originality.ai's dedicated plagiarism endpoint (separate from the
+  AI-detection endpoint this codebase does implement) — its exact
+  request/response shape wasn't reliably confirmable in this session, so
+  it was left out rather than guessed at. Copyscape covers literal
+  duplicate-content detection instead.

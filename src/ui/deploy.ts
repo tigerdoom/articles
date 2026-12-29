@@ -33,6 +33,14 @@ export interface DeployResult {
  * vercel.com -> Account Settings -> Tokens, then set it as VERCEL_TOKEN
  * in the environment `blg ui` runs in (never paste it into chat, never
  * commit it to a file in this repo).
+ *
+ * Second Windows gotcha (added 2026-12): `npx`-wrapped processes on
+ * Windows sometimes return non-zero exit codes even when the underlying
+ * tool reported success. The symptom is a successful deploy ("✓ Ready in
+ * 8s" + production URL present in the captured output) that the UI
+ * nonetheless reports as "vercel exited with code 1". So we treat
+ * vercel's own in-output success signal as authoritative alongside the
+ * exit code — if either says success, we trust that.
  */
 export function deployToVercel(siteDir: string): Promise<DeployResult> {
   return new Promise((resolve) => {
@@ -56,10 +64,15 @@ export function deployToVercel(siteDir: string): Promise<DeployResult> {
     proc.stderr.on("data", (d) => (output += d.toString()));
     proc.on("close", (code) => {
       const authFailure = !token && /no existing credentials|please run `?vercel login`?/i.test(output);
+      // Windows npx-wrapper gotcha: trust vercel's own success signal in the
+      // captured output, not just the process exit code. "✓ Ready in <time>"
+      // is only printed on a successful production deploy.
+      const succeededByOutput = /✓\s*Ready\b/i.test(output);
+      const ok = code === 0 || succeededByOutput;
       resolve({
-        ok: code === 0,
+        ok,
         message:
-          code === 0
+          ok
             ? "Deployed to Vercel."
             : authFailure
               ? `vercel couldn't find a login session from this process. Set VERCEL_TOKEN in the environment "blg ui" runs in — generate one at vercel.com → Account Settings → Tokens — and try again.`

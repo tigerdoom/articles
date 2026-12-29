@@ -88,13 +88,45 @@ export interface PortfolioInsights {
   totalWelfareFlags: number; // sum of coldAndOccupiedFlagCount across properties
 }
 
+// --- Risk trend (multi-window, per-property) ---
+//
+// A single WindowInsights answers "what did we measure in this window."
+// A PropertyRiskTrend answers "has this property been consistently
+// failing across several windows, and in which direction is it moving."
+// Every number here still traces back to computeWindowInsights() — there
+// is no separate/parallel source of truth, and no LLM anywhere in this
+// file's computation. See trend.ts.
+
+export interface PropertyRiskTrendPoint {
+  windowLabel: string; // e.g. "2026-05"
+  start: string;
+  end: string;
+  window: WindowInsights;
+  riskScore: number; // same weighting as the board-report ranking; NaN if the window had zero readings -- never silently treated as zero risk
+  atRisk: boolean; // riskScore > 0 (false for both 0 and NaN)
+}
+
+export type RiskTrendDirection = "worsening" | "stable" | "improving" | "insufficient_data";
+
+export interface PropertyRiskTrend {
+  propertyId: string;
+  points: PropertyRiskTrendPoint[]; // chronological, oldest first
+  windowsWithData: number; // points with a finite riskScore
+  consecutiveFailingWindows: number; // trailing streak ending at the most recent window
+  longestFailingStreak: number; // longest atRisk streak anywhere in the observed points
+  direction: RiskTrendDirection; // comparing the first and last windows that actually had data
+  firstScoredWindow?: PropertyRiskTrendPoint;
+  lastScoredWindow?: PropertyRiskTrendPoint;
+}
+
 // --- Narrative documents ---
 
 export type NarrativeDocType =
   | "board_report"
   | "funding_submission"
   | "tenant_comms"
-  | "verified_case_study";
+  | "verified_case_study"
+  | "risk_prognosis";
 
 export type NarrativeStatus =
   | "drafted" // template-rendered, not yet checked

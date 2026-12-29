@@ -27,7 +27,14 @@ export function assertValidArticleDraft(value: unknown): asserts value is Articl
   if (!Array.isArray(d.keyTakeaways) || d.keyTakeaways.length === 0) problems.push("keyTakeaways");
   if (!Array.isArray(d.sections) || d.sections.length === 0) problems.push("sections");
   if (!d.productTieIn || typeof d.productTieIn.content !== "string") problems.push("productTieIn");
-  if (!Array.isArray(d.sources) || d.sources.length === 0) problems.push("sources");
+  // Array-ness only, not non-empty -- an empty sources array is the
+  // correct, expected shape when no reference material or community
+  // questions were supplied (see promptBuilder.ts: the model is
+  // explicitly told not to invent citations). Requiring length > 0 here
+  // would flag that honest, correct response as "malformed" and force a
+  // retry -- which would just pressure the model into fabricating a
+  // source on the next attempt to stop tripping this check.
+  if (!Array.isArray(d.sources)) problems.push("sources");
   if (!Array.isArray(d.internalLinks) || d.internalLinks.length === 0) problems.push("internalLinks");
   if (!Array.isArray(d.images) || d.images.length === 0) problems.push("images");
 

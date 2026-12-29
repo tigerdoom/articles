@@ -1,11 +1,12 @@
 import { ArticleDraft } from "../types";
-import { ArticleGenerationInput, LLMProvider } from "./adapter";
-import { buildArticleDraftPrompt } from "./promptBuilder";
+import { ArticleGenerationInput, LLMProvider, PrognosisDraft, RiskPrognosisGenerationInput } from "./adapter";
+import { buildArticleDraftPrompt, buildRiskPrognosisPrompt } from "./promptBuilder";
 import { estimateCostUsd, estimateTokensFromText } from "./pricing";
 import { assertWithinBudget, recordUsage } from "./usageTracker";
 import { parseJsonLoose } from "./jsonExtract";
 import { withTransientRetry } from "./retry";
 import { assertValidArticleDraft } from "./articleDraftValidation";
+import { assertValidPrognosisDraft } from "./prognosisValidation";
 
 /**
  * Real provider #2, wired but inert until OPENAI_API_KEY is set.
@@ -123,6 +124,74 @@ export class OpenAIProvider implements LLMProvider {
       // through the same repair-then-strict-fail path as the Anthropic
       // provider for defense in depth and consistent error messages.
       return parseJsonLoose<ArticleDraft>(choice.message.content, assertValidArticleDraft);
+    } catch (e) {
+      throw new Error(
+        `OpenAI response contained JSON that failed to parse, even after an automatic repair attempt (${(e as Error).message}). First 200 chars of what came back: ${JSON.stringify(choice.message.content.slice(0, 200))}`
+      );
+    }
+  }
+
+  async generateRiskPrognosis(input: RiskPrognosisGenerationInput): Promise<PrognosisDraft> {
+    return withTransientRetry(() => this.attemptGenerateRiskPrognosis(input), 2);
+  }
+
+  private async attemptGenerateRiskPrognosis(input: RiskPrognosisGenerationInput): Promise<PrognosisDraft> {
+    const prompt = buildRiskPrognosisPrompt(input);
+
+    // Same reasoning as anthropicProvider.ts's risk-prognosis cap: a few
+    // short paragraphs plus two small arrays, nowhere near article length.
+    const MAX_TOKENS = 2048;
+
+    const worstCaseInputTokens = estimateTokensFromText(prompt);
+    const worstCaseCostUsd = estimateCostUsd(this.model, worstCaseInputTokens, MAX_TOKENS);
+    assertWithinBudget(worstCaseCostUsd);
+
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${this.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_completion_tokens: MAX_TOKENS,
+        response_format: { type: "json_object" },
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`OpenAI API error ${res.status}: ${await res.text()}`);
+    }
+
+    const data = (await res.json()) as {
+      choices: { message: { content: string }; finish_reason: string }[];
+      usage?: { prompt_tokens: number; completion_tokens: number };
+    };
+
+    if (data.usage) {
+      recordUsage({
+        provider: "openai",
+        model: this.model,
+        task: "risk_prognosis",
+        inputTokens: data.usage.prompt_tokens,
+        outputTokens: data.usage.completion_tokens,
+      });
+    }
+
+    const choice = data.choices?.[0];
+    if (!choice) {
+      throw new Error("OpenAI response contained no choices.");
+    }
+
+    if (choice.finish_reason === "length") {
+      throw new Error(
+        `GPT's risk-prognosis response was cut off after hitting the ${MAX_TOKENS}-token output limit. Raise MAX_TOKENS in src/llm/openaiProvider.ts's attemptGenerateRiskPrognosis if this recurs.`
+      );
+    }
+
+    try {
+      return parseJsonLoose<PrognosisDraft>(choice.message.content, assertValidPrognosisDraft);
     } catch (e) {
       throw new Error(
         `OpenAI response contained JSON that failed to parse, even after an automatic repair attempt (${(e as Error).message}). First 200 chars of what came back: ${JSON.stringify(choice.message.content.slice(0, 200))}`

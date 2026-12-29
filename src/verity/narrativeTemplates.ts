@@ -1,4 +1,23 @@
-import { PortfolioInsights, PropertyInsights, RetrofitProjectInsights, WindowInsights } from "./types";
+import {
+  PortfolioInsights,
+  PropertyInsights,
+  PropertyRiskTrend,
+  RetrofitProjectInsights,
+  WindowInsights,
+} from "./types";
+import { PrognosisDraft } from "../llm/adapter";
+import { SUSTAINED_RISK_STREAK_THRESHOLD } from "./trend";
+
+/**
+ * insights.ts deliberately returns NaN (not 0) for a window with zero
+ * readings -- 0 would misleadingly read as "measured and fine." This
+ * renders that same "no data" case as text instead of the literal string
+ * "NaN", which is correct data but a confusing thing to put in front of
+ * a board. Every other number is passed through unchanged.
+ */
+function fmtNum(n: number, suffix = ""): string {
+  return Number.isFinite(n) ? `${n}${suffix}` : "No data";
+}
 
 /**
  * Deterministic, template-driven rendering — no LLM call in this file.
@@ -12,10 +31,10 @@ import { PortfolioInsights, PropertyInsights, RetrofitProjectInsights, WindowIns
 function fmtWindow(w: WindowInsights): string {
   return [
     `- Observed for ${w.daysObserved} days (${w.windowLabel}).`,
-    `- Average indoor temperature: ${w.avgIndoorTempC}°C.`,
-    `- Time below the WHO 18°C cold-home threshold: ${w.pctTimeBelow18C}% of readings.`,
-    `- Average relative humidity: ${w.avgHumidityPct}%.`,
-    `- Time above the 70% mould-risk humidity threshold: ${w.pctTimeAboveMouldRiskHumidity}% of readings.`,
+    `- Average indoor temperature: ${fmtNum(w.avgIndoorTempC, "°C")}.`,
+    `- Time below the WHO 18°C cold-home threshold: ${fmtNum(w.pctTimeBelow18C, "%")} of readings.`,
+    `- Average relative humidity: ${fmtNum(w.avgHumidityPct, "%")}.`,
+    `- Time above the 70% mould-risk humidity threshold: ${fmtNum(w.pctTimeAboveMouldRiskHumidity, "%")} of readings.`,
     `- Occasions of cold (below 18°C) while occupied — a direct welfare signal: ${w.coldAndOccupiedFlagCount}.`,
     w.totalEnergyKwh !== null ? `- Total metered energy consumption: ${w.totalEnergyKwh} kWh.` : `- Energy data: not available for this window.`,
   ].join("\n");
@@ -26,7 +45,7 @@ export function renderBoardReport(insights: PortfolioInsights): { title: string;
   const propertyRows = insights.perProperty
     .map(
       (p) =>
-        `| ${p.propertyId} | ${p.window.avgIndoorTempC}°C | ${p.window.pctTimeBelow18C}% | ${p.window.avgHumidityPct}% | ${p.window.pctTimeAboveMouldRiskHumidity}% | ${p.window.coldAndOccupiedFlagCount} |`
+        `| ${p.propertyId} | ${fmtNum(p.window.avgIndoorTempC, "°C")} | ${fmtNum(p.window.pctTimeBelow18C, "%")} | ${fmtNum(p.window.avgHumidityPct, "%")} | ${fmtNum(p.window.pctTimeAboveMouldRiskHumidity, "%")} | ${p.window.coldAndOccupiedFlagCount} |`
     )
     .join("\n");
 
@@ -165,5 +184,78 @@ This evidence confirms measured pre/post conditions at this specific property on
 
 Continuous indoor temperature, humidity, and (where available) energy measurement, before and after the intervention, per BS 40101 independent Building Performance Evaluation practice.
 `;
+  return { title, body };
+}
+
+/**
+ * The only template in this file where an LLM-authored paragraph can
+ * appear (`llm`, non-null only once trend.ts has already classified the
+ * property as consistently failing -- see narrativeGenerator.ts). Same
+ * discipline as the rest of src/verity: every number in the trend table
+ * is still template-interpolated from `trend` directly, never from the
+ * LLM's output, and groundingCheck.ts + the guardrails re-verify the LLM
+ * section afterward rather than trusting it because the prompt asked
+ * nicely.
+ */
+export function renderRiskPrognosis(
+  trend: PropertyRiskTrend,
+  addressRef: string,
+  llm: PrognosisDraft | null
+): { title: string; body: string } {
+  const title = `Sustained Risk Trend & Prognosis — ${addressRef}`;
+
+  const rows = trend.points
+    .map((p) => {
+      const status = p.atRisk ? "At risk" : Number.isFinite(p.riskScore) ? "OK" : "No data";
+      return `| ${p.windowLabel} | ${fmtNum(p.window.avgIndoorTempC, "°C")} | ${fmtNum(p.window.pctTimeBelow18C, "%")} | ${fmtNum(p.window.avgHumidityPct, "%")} | ${fmtNum(p.window.pctTimeAboveMouldRiskHumidity, "%")} | ${p.window.coldAndOccupiedFlagCount} | ${status} |`;
+    })
+    .join("\n");
+
+  const sustained = trend.consecutiveFailingWindows >= SUSTAINED_RISK_STREAK_THRESHOLD;
+
+  const trendSummary = sustained
+    ? `${addressRef} has measured as at risk in ${trend.consecutiveFailingWindows} consecutive observed month(s) (longest sustained streak in the observed period: ${trend.longestFailingStreak} month(s); measured trend direction: ${trend.direction}).`
+    : `${addressRef} does not currently show a sustained pattern of at-risk months (current consecutive at-risk streak: ${trend.consecutiveFailingWindows} month(s); measured trend direction: ${trend.direction}). No AI-drafted prognosis narrative is generated below the sustained-risk threshold (${SUSTAINED_RISK_STREAK_THRESHOLD} consecutive at-risk months) — this avoids asking a model to speculate about a property without a persistent measured pattern behind it.`;
+
+  const prognosisSection = llm
+    ? `## Likely scenario if unaddressed (AI-drafted, evidence-linked — human review required)
+
+${llm.narrative}
+
+${llm.likelyScenariosIfUnaddressed.map((s) => `- ${s}`).join("\n")}
+
+**Key measured risk factors driving this assessment:** ${llm.keyRiskFactors.join("; ")}.
+
+*This section was drafted by an AI model, strictly from the measured trend table above (see "How this prognosis was produced" below). It is a qualitative interpretation of a measured pattern, not a clinical or engineering diagnosis and not a forecast, and it has not been approved by a human reviewer — see this document's status.*`
+    : `## Likely scenario if unaddressed
+
+Not generated. This property has not shown a sustained (${SUSTAINED_RISK_STREAK_THRESHOLD}+ consecutive month) at-risk pattern in the observed window, so no forward-looking narrative was requested from the AI model — see methodology below.`;
+
+  const body = `# ${title}
+
+**Property:** ${addressRef}
+**Trend window:** ${trend.points[0]?.windowLabel ?? "n/a"} to ${trend.points[trend.points.length - 1]?.windowLabel ?? "n/a"} (${trend.points.length} monthly observation window(s))
+
+## Independence & methodology statement
+
+This report is produced by Tricity Labs as an independent Building Performance Evaluation (BS 40101) technical partner. Tricity Labs has no retrofit delivery arm, no supply relationship with any contractor referenced in this or related reports, and no financial interest in any resulting works. All figures in the table below are measured directly from connected property sensors, not modelled from EPC data.
+
+## Month-by-month measured trend
+
+| Month | Avg. Temp | % Time <18°C | Avg. Humidity | % Time >70% RH | Cold+Occupied Flags | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+${rows}
+
+${trendSummary}
+
+${prognosisSection}
+
+## How this prognosis was produced
+
+Every figure in the table above is computed directly from measured sensor readings — no LLM is involved in producing any number, in this document or any other Verity narrative. Only the qualitative narrative section above, when present, is drafted by an AI model (Anthropic by default; see \`src/llm/adapter.ts\` for provider selection), and strictly from the numbers already in this document's trend table — nothing else. An automated grounding check rejects this document outright if that narrative introduces any number not already present in the trend table above, and a second automated check rejects language that overstates certainty (e.g. "will cause," "guaranteed") or attempts a diagnosis. Both checks must pass before this document can reach human review, and a human must still explicitly approve it (\`blg verity approve\`) before it is used for any purpose.
+
+This is a trend classification, not a machine-learning model: it does not train on feedback, does not persist anything between runs, and produces the same result every time from the same readings. "Learning" here means comparing the same deterministic per-window risk score across consecutive months — not adapting its own logic over time.
+`;
+
   return { title, body };
 }

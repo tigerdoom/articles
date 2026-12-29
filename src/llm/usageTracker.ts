@@ -20,9 +20,11 @@ export interface UsageEntry {
 export class BudgetExceededError extends Error {
   constructor(public capUsd: number, public spentUsd: number, public wouldSpendUsd: number) {
     super(
-      `Refusing to call the LLM: month-to-date spend $${spentUsd.toFixed(2)} + this call's worst-case ` +
+      `Refusing this call: month-to-date spend $${spentUsd.toFixed(2)} + this call's worst-case ` +
         `$${wouldSpendUsd.toFixed(2)} would exceed the configured cap of $${capUsd.toFixed(2)} ` +
-        `(BLG_MONTHLY_BUDGET_USD). Raise the cap, wait for next month, or use MockProvider.`
+        `(BLG_MONTHLY_BUDGET_USD). This cap is shared across every real (non-mock/non-noop) LLM, ` +
+        `Copyscape, and Originality.ai call -- raise it, wait for next month, or switch back to a ` +
+        `mock/noop provider.`
     );
   }
 }
@@ -110,6 +112,41 @@ export function recordUsage(params: {
     timestamp: new Date().toISOString(),
     ...params,
     costUsd,
+  };
+  const ledger = loadLedger();
+  ledger.push(entry);
+  saveLedger(ledger);
+  return entry;
+}
+
+/**
+ * Same ledger, same budget guard, but for providers that don't bill by
+ * token (e.g. Copyscape's per-word plagiarism search -- see
+ * qa/copyscapeProvider.ts). `costUsd` here must be a real, known cost —
+ * either read directly off the API response (Copyscape returns its own
+ * `cost` field, so this is exact, not estimated) or 0 with the caller
+ * documenting why no dollar figure is available (see
+ * originalityAiProvider.ts, which doesn't get a cost back from its
+ * endpoint). Never a guessed number — same rule as estimateCostUsd()
+ * refusing to guess at an unlisted model's price.
+ */
+export function recordFlatUsage(params: {
+  provider: string;
+  model: string;
+  task: string;
+  costUsd: number;
+  /** Free-form context (e.g. word count) for the ledger row -- not used in any cost math. */
+  note?: string;
+}): UsageEntry {
+  const entry: UsageEntry = {
+    id: `usage_${crypto.randomBytes(6).toString("hex")}`,
+    timestamp: new Date().toISOString(),
+    provider: params.provider,
+    model: params.model,
+    task: params.note ? `${params.task} (${params.note})` : params.task,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: params.costUsd,
   };
   const ledger = loadLedger();
   ledger.push(entry);

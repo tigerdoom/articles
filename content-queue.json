@@ -1,0 +1,38 @@
+[
+  {
+    "keyword": "smart meter screening before sensor deployment for housing stock",
+    "h1": "Smart Meter Screening Before Sensor Deployment: A Practical Guide",
+    "titleTag": "Smart Meter Screening for Housing Stock | Tricity Labs",
+    "referenceTitle": "Tricity Labs — Platform (Tier 1/Tier 2 architecture)",
+    "referenceContent": "Not every property in a portfolio needs a full sensor suite from day one. Verity is designed as a two-tier system that prioritises efficiently. Tier 1 -- smart meter screening: every connected property screened using existing SMETS2 smart-meter data, with pre/post retrofit baselines, weather-corrected consumption comparison, and anomaly flags -- low cost, whole portfolio. Tier 2 -- sensor deployment: properties flagged by Tier 1 receive a sensor gateway measuring temperature, humidity, and occupancy across every room, surfacing damp and mould risk, heat-loss anomaly, heating underperformance, and cold-home welfare detection -- targeted only. Hardware goes where the data says it is needed, not as a blanket deployment across every property, which keeps cost proportionate and evidence focused. From a portfolio of 10,000 homes, this approach identifies the 100 that need action this month, based on what sensors are measuring right now, not what an inspection found last year.",
+    "referenceSourceUrl": "https://tricitylabs.com/platform",
+    "used": false
+  },
+  {
+    "keyword": "why independent M&V evidence matters for funder submissions",
+    "h1": "Why Independent M&V Evidence Matters for Funder Submissions",
+    "titleTag": "Independent M&V Evidence for Funders | Tricity Labs",
+    "referenceTitle": "Tricity Labs — Why Verity (independence argument)",
+    "referenceContent": "An evidence report from a company with a financial interest in the retrofit work that follows is not a neutral assessment -- it is a proposal dressed as a report, and it cannot be independently defended. Warm Homes SHF and ECO4 both require evidence that measures were installed and performing; evidence from the installer who carried out the work is not independent, and carries less weight than evidence from a party with no stake in the outcome. A board paper that cites evidence from a supplier with a delivery contract is a report that cannot be independently verified, which exposes the association to challenge. RSH consumer standards inspections are increasingly focused on the quality of evidence, not just its presence, and evidence that can be shown to be structurally independent carries weight that evidence from a conflicted party cannot. Building Performance Evaluation (BS 40101) requires that the evaluation is conducted by a party independent from the retrofit delivery chain -- that independence requirement is not a formality, it is the reason the evidence is defensible.",
+    "referenceSourceUrl": "https://tricitylabs.com/why-verity",
+    "used": false
+  },
+  {
+    "keyword": "Awaab's Law Phase 2 continuous cold home monitoring",
+    "h1": "Awaab's Law Phase 2 and Continuous Cold-Home Monitoring",
+    "titleTag": "Awaab's Law Phase 2: Cold-Home Monitoring | Tricity Labs",
+    "referenceTitle": "Tricity Labs — Housing Associations (Awaab's Law Phase 2)",
+    "referenceContent": "A cold empty home is a maintenance job. A cold occupied home is a duty of care. Occupancy data is what distinguishes between the two, and it is only visible because sensors are present. The WHO sets 18C as the minimum acceptable indoor temperature for healthy living. Sustained humidity above 70% is the threshold at which mould risk increases. When a sensor-connected home shows both, during occupied hours, across multiple days, that is a welfare signal a resident services team should know about before anyone picks up the phone to complain. Awaab's Law Phase 2, with enforcement from 30 November 2026, names excess cold as one of seven hazard categories requiring continuous monitoring. This evidence can be produced automatically from the same sensors already generating M&V records. The approach is built on observations, not diagnoses: surfacing what was measured and when, evidence for a visit, never a prescription for what that visit should find -- the resident services officer who knows the tenant draws the inference.",
+    "referenceSourceUrl": "https://tricitylabs.com/housing-associations",
+    "used": false
+  },
+  {
+    "keyword": "verifying retrofit performance with pre and post baselines",
+    "h1": "Verifying Retrofit Performance With Pre and Post Baselines",
+    "titleTag": "Verifying Retrofit Performance: Pre/Post Baselines | Tricity Labs",
+    "referenceTitle": "Tricity Labs — Platform (Verify capability)",
+    "referenceContent": "A pre-retrofit baseline is established before any work begins. Measurement continues through delivery and after completion. The performance delta between pre and post-retrofit periods is the independent evidence that the intervention actually improved conditions -- not modelled, not assumed. This is what BS 40101 requires, and it is also what separates a credible retrofit programme from one that cannot demonstrate its own outcomes. A heat pump certified to a performance standard in a lab performs differently in practice; measuring what the home actually experiences, rather than what the specification assumed, is the evidence a funder, board, or regulator is asking for when they want proof a programme worked. As budgets for retrofit and decarbonisation programmes are increasingly awarded and audited on evidence of real performance rather than modelled estimates, this independent layer becomes part of the case for the work itself.",
+    "referenceSourceUrl": "https://tricitylabs.com/platform",
+    "used": false
+  }
+]

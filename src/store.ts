@@ -20,6 +20,7 @@ import {
   BacklinkCandidate,
 } from "./types";
 import { NarrativeDocument } from "./verity/types";
+import { ScheduledJob } from "./scheduler/types";
 
 const DATA_DIR = path.join(__dirname, "..", "data");
 const DB_PATH = path.join(DATA_DIR, "store.json");
@@ -32,10 +33,11 @@ interface DB {
   articles: Article[];
   backlinks: BacklinkCandidate[];
   narrativeDocs: NarrativeDocument[];
+  scheduledJobs: ScheduledJob[];
 }
 
 function emptyDb(): DB {
-  return { orgs: [], briefs: [], articles: [], backlinks: [], narrativeDocs: [] };
+  return { orgs: [], briefs: [], articles: [], backlinks: [], narrativeDocs: [], scheduledJobs: [] };
 }
 
 /**
@@ -245,4 +247,35 @@ export function getNarrativeDoc(id: string): NarrativeDocument | undefined {
 export function listNarrativeDocs(docType?: NarrativeDocument["docType"]): NarrativeDocument[] {
   const all = load().narrativeDocs;
   return docType ? all.filter((d) => d.docType === docType) : all;
+}
+
+// --- Scheduled jobs (node-cron backed recurring pipeline runs) ---
+export function saveScheduledJob(job: ScheduledJob): ScheduledJob {
+  const db = load();
+  db.scheduledJobs = db.scheduledJobs.filter((j) => j.id !== job.id);
+  db.scheduledJobs.push(job);
+  save(db);
+  return job;
+}
+export function getScheduledJob(id: string): ScheduledJob | undefined {
+  return load().scheduledJobs.find((j) => j.id === id);
+}
+export function listScheduledJobs(): ScheduledJob[] {
+  return load().scheduledJobs;
+}
+export function deleteScheduledJob(id: string): boolean {
+  const db = load();
+  const before = db.scheduledJobs.length;
+  db.scheduledJobs = db.scheduledJobs.filter((j) => j.id !== id);
+  save(db);
+  return db.scheduledJobs.length < before;
+}
+/** Records the outcome of a run without requiring the caller to re-fetch/re-save the whole job object. */
+export function recordScheduledJobRun(id: string, status: "success" | "error", message: string): void {
+  const job = getScheduledJob(id);
+  if (!job) return;
+  job.lastRunAt = new Date().toISOString();
+  job.lastRunStatus = status;
+  job.lastRunMessage = message;
+  saveScheduledJob(job);
 }

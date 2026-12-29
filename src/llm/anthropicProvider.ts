@@ -1,11 +1,12 @@
 import { ArticleDraft } from "../types";
-import { ArticleGenerationInput, LLMProvider } from "./adapter";
-import { buildArticleDraftPrompt } from "./promptBuilder";
+import { ArticleGenerationInput, LLMProvider, PrognosisDraft, RiskPrognosisGenerationInput } from "./adapter";
+import { buildArticleDraftPrompt, buildRiskPrognosisPrompt } from "./promptBuilder";
 import { estimateCostUsd, estimateTokensFromText } from "./pricing";
 import { assertWithinBudget, recordUsage } from "./usageTracker";
 import { parseJsonLoose } from "./jsonExtract";
 import { withTransientRetry } from "./retry";
 import { assertValidArticleDraft } from "./articleDraftValidation";
+import { assertValidPrognosisDraft } from "./prognosisValidation";
 
 /**
  * Real provider, wired but inert until ANTHROPIC_API_KEY is set.
@@ -134,6 +135,75 @@ export class AnthropicProvider implements LLMProvider {
     } catch (e) {
       throw new Error(
         `Anthropic response contained JSON that failed to parse, even after an automatic repair attempt (${(e as Error).message}). This usually means the response was truncated or malformed rather than a code bug here. First 200 chars of what came back: ${JSON.stringify(text.slice(0, 200))}`
+      );
+    }
+  }
+
+  async generateRiskPrognosis(input: RiskPrognosisGenerationInput): Promise<PrognosisDraft> {
+    // Same transient-failure reasoning as generateArticleDraft above.
+    return withTransientRetry(() => this.attemptGenerateRiskPrognosis(input), 2);
+  }
+
+  private async attemptGenerateRiskPrognosis(input: RiskPrognosisGenerationInput): Promise<PrognosisDraft> {
+    const prompt = buildRiskPrognosisPrompt(input);
+
+    // A prognosis is a few short paragraphs plus two small string arrays --
+    // nowhere near the length of a full article draft, so this cap is
+    // deliberately much lower than the 16,384 used above. Keeps the
+    // pre-call worst-case budget estimate realistic and each call cheap;
+    // raise it if a real truncation is ever observed here.
+    const MAX_TOKENS = 2048;
+
+    const worstCaseInputTokens = estimateTokensFromText(prompt);
+    const worstCaseCostUsd = estimateCostUsd(this.model, worstCaseInputTokens, MAX_TOKENS);
+    assertWithinBudget(worstCaseCostUsd);
+
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": this.apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: MAX_TOKENS,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Anthropic API error ${res.status}: ${await res.text()}`);
+    }
+
+    const data = (await res.json()) as {
+      content: { type: string; text: string }[];
+      usage?: { input_tokens: number; output_tokens: number };
+      stop_reason?: string;
+    };
+
+    if (data.usage) {
+      recordUsage({
+        provider: "anthropic",
+        model: this.model,
+        task: "risk_prognosis",
+        inputTokens: data.usage.input_tokens,
+        outputTokens: data.usage.output_tokens,
+      });
+    }
+
+    if (data.stop_reason === "max_tokens") {
+      throw new Error(
+        `Claude's risk-prognosis response was cut off after hitting the ${MAX_TOKENS}-token output limit. Usage: ${data.usage?.output_tokens ?? "unknown"} output tokens. Raise MAX_TOKENS in src/llm/anthropicProvider.ts's attemptGenerateRiskPrognosis if this recurs.`
+      );
+    }
+
+    const text = data.content.map((c) => c.text).join("");
+    try {
+      return parseJsonLoose<PrognosisDraft>(text, assertValidPrognosisDraft);
+    } catch (e) {
+      throw new Error(
+        `Anthropic response contained JSON that failed to parse, even after an automatic repair attempt (${(e as Error).message}). First 200 chars of what came back: ${JSON.stringify(text.slice(0, 200))}`
       );
     }
   }

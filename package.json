@@ -4,17 +4,23 @@
   "description": "In-house programmatic SEO / GEO content engine, modeled on BabyLoveGrowth.ai. Phase 1 (content engine) is fully functional; publishing, technical audit, GEO monitor, and backlink exchange are scaffolded per the phased roadmap.",
   "private": true,
   "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "blg": "tsx src/cli.ts",
-    "build": "tsc -p . && node -e \"require('fs').cpSync('src/ui/public','dist/ui/public',{recursive:true})\"",
+    "build": "tsc -p . && node -e \"require('fs').cpSync('src/ui/public','dist/ui/public',{recursive:true}); require('fs').cpSync('src/site/assets','dist/site/assets',{recursive:true})\"",
     "start": "node dist/cli.js"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "cheerio": "^1.0.0",
     "commander": "^12.1.0",
     "express": "^4.19.0",
+    "google-auth-library": "^9.14.0",
     "jsonrepair": "^3.15.0",
     "marked": "^13.0.0",
+    "node-cron": "^4.6.0",
     "pdfkit": "^0.19.1",
     "undici": "^7.0.0"
   },

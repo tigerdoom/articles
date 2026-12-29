@@ -118,13 +118,7 @@ export function computePortfolioInsights(
   // deterministic scoring function -- not a claim about clinical risk
   // weighting, which should come from a qualified BPE methodology.
   const scored = perProperty
-    .map((p) => ({
-      id: p.propertyId,
-      score:
-        p.window.coldAndOccupiedFlagCount * 10 +
-        p.window.pctTimeBelow18C * 1 +
-        p.window.pctTimeAboveMouldRiskHumidity * 0.5,
-    }))
+    .map((p) => ({ id: p.propertyId, score: scoreWindowRisk(p.window) }))
     .sort((a, b) => b.score - a.score);
 
   const avgColdSharePct = round1(
@@ -144,6 +138,21 @@ export function computePortfolioInsights(
     avgColdSharePct,
     totalWelfareFlags,
   };
+}
+
+/**
+ * Single source of truth for "how risky is this one window's measured
+ * data," used both by the board-report ranking below and by trend.ts's
+ * multi-window streak/direction logic -- previously this weighting lived
+ * only inline inside computePortfolioInsights, which meant trend.ts would
+ * have had to silently duplicate the same 10/1/0.5 weights to agree with
+ * it. NaN propagates through untouched on purpose: a window with zero
+ * readings must never score as "0 risk" (which would read as *safe*), so
+ * callers compare with `> 0`, under which NaN is correctly neither at-risk
+ * nor mistaken for a clean bill of health.
+ */
+export function scoreWindowRisk(w: WindowInsights): number {
+  return w.coldAndOccupiedFlagCount * 10 + w.pctTimeBelow18C * 1 + w.pctTimeAboveMouldRiskHumidity * 0.5;
 }
 
 function round1(n: number): number {

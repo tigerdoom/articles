@@ -1,19 +1,40 @@
 import { ArticleDraft, ContentBrief, OrgProfile } from "../types";
+import { PropertyRiskTrend } from "../verity/types";
 
 export interface ArticleGenerationInput {
   org: OrgProfile;
   brief: ContentBrief;
 }
 
+export interface RiskPrognosisGenerationInput {
+  propertyId: string;
+  addressRef: string;
+  trend: PropertyRiskTrend;
+}
+
+/**
+ * What a real provider must return for a risk prognosis. Deliberately NOT
+ * allowed to contain new numbers -- see promptBuilder.ts's
+ * buildRiskPrognosisPrompt() for the constraints given to the model, and
+ * groundingCheck.ts, which re-verifies this after the fact rather than
+ * trusting the prompt alone.
+ */
+export interface PrognosisDraft {
+  narrative: string; // 2-4 short paragraphs, plain prose
+  likelyScenariosIfUnaddressed: string[]; // hedged, qualitative bullet points
+  keyRiskFactors: string[]; // the measured factors (by name) driving the assessment
+}
+
 /**
  * Every LLM-backed capability in this codebase (article drafting, GEO
- * prompt-panel checks) goes through an interface like this one so the
- * mock provider and a real provider are interchangeable without touching
- * pipeline code.
+ * prompt-panel checks, Verity risk prognoses) goes through an interface
+ * like this one so the mock provider and a real provider are
+ * interchangeable without touching pipeline code.
  */
 export interface LLMProvider {
   name: string;
   generateArticleDraft(input: ArticleGenerationInput): Promise<ArticleDraft>;
+  generateRiskPrognosis(input: RiskPrognosisGenerationInput): Promise<PrognosisDraft>;
 }
 
 /**
