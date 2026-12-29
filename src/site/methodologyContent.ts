@@ -15,11 +15,11 @@
  * only ever be edited with equally verified detail, never approximated.
  */
 
-export const METHODOLOGY_TITLE = "How We Verify Retrofit Performance";
+export const METHODOLOGY_TITLE = "Retrofit Performance Verification: How We Measure It";
 export const METHODOLOGY_DESCRIPTION =
   "Tricity Labs' independent measurement and verification methodology for retrofit performance, using existing smart meter data and aligned with BS 40101.";
 
-export const METHODOLOGY_MARKDOWN = `# How We Verify Retrofit Performance
+export const METHODOLOGY_MARKDOWN = `# Retrofit Performance Verification: How We Measure It
 
 Tricity Labs (trading name of CryptoTricity Ltd) provides independent measurement and verification (M&V) for retrofit programmes. This page sets out how that verification actually works, and why it's structured the way it is.
 
