@@ -1,11 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { listOrgs, listArticlesByOrg, getOrg, getBrief } from "../store";
-import { renderArticlePage, renderIndexPage, renderMethodologyPage, STYLE_CSS, SEARCH_JS, RelatedArticleRef } from "./render";
+import { renderArticlePage, visibleTitle, renderIndexPage, renderMethodologyPage, STYLE_CSS, SEARCH_JS, RelatedArticleRef } from "./render";
 import { buildMethodologyPdf } from "./methodologyPdf";
 import { getSiteBrand } from "./brandConfig";
 import { articleMediaDir } from "../images/resolveImages";
 import { slugify } from "../textSlug";
+import { MOVED_ARTICLES, isMoved, relinkMoved } from "./movedArticles";
 
 export const METHODOLOGY_PDF_FILENAME = "tricity-labs-methodology.pdf";
 import { Article, OrgProfile } from "../types";
@@ -21,7 +22,7 @@ function getApprovedArticles(orgId?: string): { org: OrgProfile; articles: Artic
   const orgs = orgId ? [getOrg(orgId)].filter((o): o is OrgProfile => !!o) : listOrgs();
   return orgs.map((org) => ({
     org,
-    articles: listArticlesByOrg(org.id).filter((a) => a.status === "approved"),
+    articles: listArticlesByOrg(org.id).filter((a) => a.status === "approved" && !isMoved(slugify(a.draft.title, 80))),
   }));
 }
 
@@ -65,7 +66,10 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
   // real "404 NOT_FOUND" on every article link on articles.tricitylabs.com).
   // cleanUrls tells Vercel to serve <slug>.html when <slug> is requested.
   // Written on every build so it can never be accidentally left out.
-  fs.writeFileSync(path.join(outDir, "vercel.json"), JSON.stringify({ cleanUrls: true }, null, 2), "utf-8");
+  fs.writeFileSync(path.join(outDir, "vercel.json"), JSON.stringify({ cleanUrls: true, trailingSlash: false, redirects: [
+    { source: "/articles", destination: "/", permanent: true },
+    ...Object.entries(MOVED_ARTICLES).map(([slug, destination]) => ({ source: `/articles/${slug}`, destination, permanent: true })),
+  ] }, null, 2), "utf-8");
 
   // Brand assets (currently just the logo) -- copied fresh on every build,
   // same "full clean regeneration" rule as everything else in this
@@ -105,7 +109,7 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
       return {
         id: article.id,
         slug: slugify(article.draft.title, 80) || article.id,
-        title: article.draft.title,
+        title: visibleTitle(article),
         createdAt: article.createdAt,
         keywords,
         tokens: extractSignalTokens(`${article.draft.title} ${brief?.targetKeyword ?? ""}`),
@@ -154,7 +158,7 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
         .map((m) => ({ slug: m.slug, title: m.title }));
 
       const page = renderArticlePage(article, org, baseUrl, { relatedArticles, keywords: self.keywords });
-      fs.writeFileSync(path.join(outDir, "articles", `${page.slug}.html`), page.html, "utf-8");
+      fs.writeFileSync(path.join(outDir, "articles", `${page.slug}.html`), relinkMoved(page.html, baseUrl), "utf-8");
       allRenderedPages.push(page);
 
       // Real photos resolved once at generation time (see
@@ -189,7 +193,7 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
   // whenever there's an org to attribute it to, independent of whether
   // any articles are approved yet. Not gated behind the article pipeline
   // because it isn't generated per keyword; see that file for why.
-  const sitemapPaths = allRenderedPages.map((p) => `articles/${p.slug}`);
+  const sitemapPaths: SitemapEntry[] = allRenderedPages.map((p) => ({ path: `articles/${p.slug}`, lastmod: p.updatedAt }));
   if (primaryOrg) {
     // Real, downloadable, text-extractable PDF companion to the page --
     // generated from the exact same content, with real Title/Author/
@@ -199,11 +203,11 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
     const pdfBuffer = await buildMethodologyPdf(primaryOrg);
     const pdfPath = `downloads/${METHODOLOGY_PDF_FILENAME}`;
     fs.writeFileSync(path.join(outDir, pdfPath), pdfBuffer);
-    sitemapPaths.push(pdfPath);
+    sitemapPaths.push({ path: pdfPath });
 
     const methodologyHtml = renderMethodologyPage(primaryOrg, baseUrl, `${baseUrl}/${pdfPath}`);
     fs.writeFileSync(path.join(outDir, "methodology.html"), methodologyHtml, "utf-8");
-    sitemapPaths.push("methodology");
+    sitemapPaths.push({ path: "methodology" });
   }
 
   writeSitemap(outDir, baseUrl, sitemapPaths);
@@ -244,9 +248,17 @@ function extractSignalTokens(text: string): string[] {
     .filter((w) => w.length >= 4 && !STOPWORDS.has(w));
 }
 
-function writeSitemap(outDir: string, baseUrl: string, paths: string[]): void {
-  const urls = ["", ...paths]
-    .map((p) => `  <url><loc>${baseUrl}/${p}</loc></url>`)
+interface SitemapEntry {
+  path: string;
+  /** Only set where there is a real revision date -- a made-up "today" on every build teaches Google to ignore the field. */
+  lastmod?: string;
+}
+
+function writeSitemap(outDir: string, baseUrl: string, entries: SitemapEntry[]): void {
+  // The index changes whenever any article does.
+  const newest = entries.map((e) => e.lastmod).filter((d): d is string => !!d).sort().pop();
+  const urls = [{ path: "", lastmod: newest }, ...entries]
+    .map((e) => `  <url><loc>${baseUrl}/${e.path}</loc>${e.lastmod ? `<lastmod>${e.lastmod.slice(0, 10)}</lastmod>` : ""}</url>`)
     .join("\n");
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
   fs.writeFileSync(path.join(outDir, "sitemap.xml"), xml, "utf-8");

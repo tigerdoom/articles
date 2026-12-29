@@ -223,6 +223,8 @@ export interface Article {
   orgId: string;
   briefId: string;
   draft: ArticleDraft;
+  /** When the live wording last changed in a way a reader would notice (ISO date). Drives dateModified and the sitemap's lastmod; absent means "never revised", so createdAt is used. */
+  updatedAt?: string;
   renderedMarkdown: string;
   jsonLd: string;
   status: ArticleStatus;

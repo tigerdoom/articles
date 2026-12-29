@@ -40,6 +40,10 @@ marked.use({
   // convention instead.
   useNewRenderer: true,
   renderer: {
+    image({ href, title, text }) {
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+      return `<img src="${href}" alt="${escapeHtml(cleanAltText(text))}"${titleAttr}>`;
+    },
     link({ href, title, tokens }) {
       const text = this.parser.parseInline(tokens);
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
@@ -130,8 +134,12 @@ function layout(params: {
   org: OrgProfile;
   /** Extra raw HTML appended just before </head> -- currently only used for Reader Revenue Manager's script, article pages only. */
   extraHeadHtml?: string;
+  /** Absolute URL of the page's own photo, for og:image. Omitted when it has none. */
+  imageUrl?: string;
+  /** "article" for articles, "website" for the index and methodology pages. */
+  ogType?: "article" | "website";
 }): string {
-  const { title, description, canonicalUrl, jsonLd, bodyHtml, baseUrl, org, extraHeadHtml = "" } = params;
+  const { title, description, canonicalUrl, jsonLd, bodyHtml, baseUrl, org, extraHeadHtml = "", imageUrl, ogType = "website" } = params;
   const brand = getSiteBrand(org.domain);
   const home = mainSiteUrl(org);
 
@@ -165,7 +173,7 @@ function layout(params: {
     : "";
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en-GB">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -174,9 +182,11 @@ function layout(params: {
 <link rel="canonical" href="${canonicalUrl}">
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
-<meta property="og:type" content="article">
+<meta property="og:type" content="${ogType}">
 <meta property="og:url" content="${canonicalUrl}">
-<meta name="twitter:card" content="summary_large_image">
+<meta property="og:site_name" content="${escapeHtml(org.name)}">
+<meta property="og:locale" content="en_GB">
+${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}">\n` : ""}<meta name="twitter:card" content="${imageUrl ? "summary_large_image" : "summary"}">
 ${googleVerificationTag}${bingVerificationTag}<link rel="alternate" type="application/rss+xml" title="${escapeHtml(org.name)} — Articles" href="${baseUrl}/feed.xml">
 <link rel="stylesheet" href="${baseUrl}/style.css">
 <script type="application/ld+json">${jsonLd}</script>
@@ -212,6 +222,8 @@ export interface RenderedArticlePage {
   title: string;
   description: string;
   publishedAt: string;
+  /** Last revision date, or publishedAt when never revised. */
+  updatedAt: string;
   /** Site-root-relative path to the article's "after-intro" photo, if one resolved -- see renderArticlePage. Omitted (not a placeholder) when none did. */
   thumbnailUrl?: string;
   /** Real caption from the image provider, paired with thumbnailUrl -- never a guessed/generic alt text. */
@@ -284,26 +296,30 @@ function categorizeArticle(keywords: string[], title: string): { id: string; lab
  * connectors). This is the version that actually ships on the deployed
  * page.
  */
-function buildPageJsonLd(article: Article, org: OrgProfile, canonicalUrl: string): string {
+function buildPageJsonLd(article: Article, org: OrgProfile, canonicalUrl: string, headline: string, imageUrl?: string): string {
   // Same E-E-A-T reasoning as pipeline/renderer.ts's buildJsonLd: a named
   // Person (with jobTitle) beats an Organization-only byline for search
   // and AI answer engines, but only when a real author is on record for
   // this article -- never fabricated.
   const author = article.authorId ? org.authors?.find((a) => a.id === article.authorId) : undefined;
-  const authorNode = author
+  // An author record whose name is the org itself is a team byline, not a
+  // person -- describing it as a Person would be untrue.
+  const authorNode = author && author.name !== org.name
     ? { "@type": "Person", name: author.name, jobTitle: author.title, url: author.linkedinUrl }
     : { "@type": "Organization", name: org.name, url: `https://${org.domain}` };
 
   const json = {
     "@context": "https://schema.org",
     "@type": "Article",
-    headline: article.draft.title,
+    headline,
     description: article.draft.bluf,
+    ...(imageUrl ? { image: imageUrl } : {}),
     url: canonicalUrl,
     mainEntityOfPage: { "@type": "WebPage", "@id": canonicalUrl },
     datePublished: article.createdAt,
+    dateModified: article.updatedAt ?? article.createdAt,
     author: authorNode,
-    publisher: { "@type": "Organization", name: org.name },
+    publisher: { "@type": "Organization", name: org.name, url: `https://${org.domain}` },
     citation: article.draft.sources.map((s) => s.url),
   };
   return JSON.stringify(json);
@@ -351,6 +367,30 @@ function buildRelatedReadingHtml(related: RelatedArticleRef[], baseUrl: string):
   return `\n<div class="related-reading"><h2>Related reading</h2><ul>${itemsHtml}</ul></div>`;
 }
 
+/**
+ * The headline a reader sees: the body's own H1. draft.title is only a
+ * fallback, because it also decides the URL (see `slug` below) and so has to
+ * stay as it was first published even when the visible headline is improved.
+ */
+export function visibleTitle(article: Article): string {
+  const h1 = article.renderedMarkdown.match(/^# (.+)$/m)?.[1];
+  if (!h1) return article.draft.title;
+  return h1.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").trim() || article.draft.title;
+}
+
+/**
+ * Stock-photo providers return their tag list as the caption, with the same
+ * tags repeated ("boiler, boiler, boiler room, ..."). Repeats add nothing for a
+ * screen reader and look like keyword stuffing, so each tag is kept once, up
+ * to six. Ordinary sentences have no repeated comma parts and pass through.
+ */
+export function cleanAltText(alt: string): string {
+  const parts = alt.split(",").map((p) => p.trim()).filter(Boolean);
+  const unique = parts.filter((p, i) => parts.findIndex((q) => q.toLowerCase() === p.toLowerCase()) === i);
+  if (unique.length === parts.length && parts.length <= 6) return alt;
+  return unique.slice(0, 6).join(", ");
+}
+
 export function renderArticlePage(
   article: Article,
   org: OrgProfile,
@@ -365,14 +405,17 @@ export function renderArticlePage(
   const slug = slugify(article.draft.title, 80) || article.id;
   const canonicalUrl = `${baseUrl}/articles/${slug}`;
   const bodyHtml = addHeadingIds(marked.parse(article.renderedMarkdown, { async: false }) as string);
-  const jsonLd = buildPageJsonLd(article, org, canonicalUrl);
+  const title = visibleTitle(article);
+  const thumbnail = article.resolvedImages?.find((img) => img.placement === "after-intro") ?? article.resolvedImages?.[0];
+  const imageUrl = thumbnail ? (thumbnail.url.startsWith("http") ? thumbnail.url : `${baseUrl}${thumbnail.url}`) : undefined;
+  const jsonLd = buildPageJsonLd(article, org, canonicalUrl, title, imageUrl);
 
   const html = layout({
     // <title>/og:title use the SEO title tag when one was set (may differ
     // from the on-page H1, which the article body still renders as-is via
     // renderedMarkdown). Falls back to the H1 for older articles that
     // predate the titleTag field.
-    title: article.draft.titleTag || article.draft.title,
+    title: article.draft.titleTag || title,
     description: metaDescriptionText(article.draft.bluf),
     canonicalUrl,
     jsonLd,
@@ -382,9 +425,11 @@ export function renderArticlePage(
     // before a reader has decided it's worth sharing. Built here, not in
     // pipeline/renderer.ts, because it needs canonicalUrl/slug, which
     // don't exist yet at content-generation time.
-    bodyHtml: `<article>${bodyHtml}${buildRelatedReadingHtml(relatedArticles, baseUrl)}${buildShareButtonsHtml(canonicalUrl, article.draft.titleTag || article.draft.title)}</article>`,
+    bodyHtml: `<article>${bodyHtml}${buildRelatedReadingHtml(relatedArticles, baseUrl)}${buildShareButtonsHtml(canonicalUrl, article.draft.titleTag || title)}</article>`,
     baseUrl,
     org,
+    imageUrl,
+    ogType: "article",
   });
 
   // The listing page shows one real thumbnail per article, preferring
@@ -398,21 +443,21 @@ export function renderArticlePage(
   // on the card beats no photo at all; the "no image resolved means no
   // image shown" rule below only kicks in when NEITHER slot found
   // anything, never a fabricated placeholder either way.
-  const thumbnail = article.resolvedImages?.find((img) => img.placement === "after-intro") ?? article.resolvedImages?.[0];
-
+  // (`thumbnail` itself is picked further up, where og:image needs it too.)
   const category = categorizeArticle(keywords, article.draft.title);
 
   return {
     slug,
     html,
-    title: article.draft.title,
+    title,
     description: article.draft.bluf,
     publishedAt: article.createdAt,
+    updatedAt: article.updatedAt ?? article.createdAt,
     thumbnailUrl: thumbnail?.url,
-    thumbnailAlt: thumbnail?.altText,
+    thumbnailAlt: thumbnail ? cleanAltText(thumbnail.altText) : undefined,
     categoryId: category.id,
     categoryLabel: category.label,
-    searchText: [article.draft.title, ...keywords].join(" ").toLowerCase(),
+    searchText: [title, article.draft.title, ...keywords].join(" ").toLowerCase(),
   };
 }
 
@@ -514,8 +559,8 @@ export function renderIndexPage(pages: RenderedArticlePage[], org: OrgProfile, b
   });
 
   return layout({
-    title: `${org.name} — Articles`,
-    description: `Articles and guides from ${org.name}.`,
+    title: `Social Housing Retrofit, Damp and Compliance Guides | ${org.name}`,
+    description: "Practical guides for social landlords on retrofit funding, PAS 2035, damp and mould, Awaab's Law and proving how homes perform.",
     canonicalUrl: baseUrl,
     jsonLd,
     // search.js (written alongside style.css by buildSite.ts) is a no-op on
