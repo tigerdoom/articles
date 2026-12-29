@@ -1,6 +1,7 @@
 import { OrgProfile } from "../types";
 import { listArticlesByOrg } from "../store";
 import { slugify } from "../textSlug";
+import { isMoved } from "../site/movedArticles";
 
 const DEFAULT_ARTICLES_BASE = "https://articles.tricitylabs.com";
 
@@ -52,7 +53,7 @@ export function buildInternalLinkTargets(org: OrgProfile, max = 15): string[] {
   for (const a of approved) {
     if (urls.length >= max) break;
     const slug = slugify(a.draft.title, 80);
-    if (!slug) continue;
+    if (!slug || isMoved(slug)) continue;
     const url = `${base}/articles/${slug}`;
     if (!urls.includes(url)) urls.push(url);
   }

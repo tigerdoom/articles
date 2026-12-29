@@ -6,6 +6,7 @@ import { buildMethodologyPdf } from "./methodologyPdf";
 import { getSiteBrand } from "./brandConfig";
 import { articleMediaDir } from "../images/resolveImages";
 import { slugify } from "../textSlug";
+import { MOVED_ARTICLES, isMoved, relinkMoved } from "./movedArticles";
 
 export const METHODOLOGY_PDF_FILENAME = "tricity-labs-methodology.pdf";
 import { Article, OrgProfile } from "../types";
@@ -21,7 +22,7 @@ function getApprovedArticles(orgId?: string): { org: OrgProfile; articles: Artic
   const orgs = orgId ? [getOrg(orgId)].filter((o): o is OrgProfile => !!o) : listOrgs();
   return orgs.map((org) => ({
     org,
-    articles: listArticlesByOrg(org.id).filter((a) => a.status === "approved"),
+    articles: listArticlesByOrg(org.id).filter((a) => a.status === "approved" && !isMoved(slugify(a.draft.title, 80))),
   }));
 }
 
@@ -65,7 +66,10 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
   // real "404 NOT_FOUND" on every article link on articles.tricitylabs.com).
   // cleanUrls tells Vercel to serve <slug>.html when <slug> is requested.
   // Written on every build so it can never be accidentally left out.
-  fs.writeFileSync(path.join(outDir, "vercel.json"), JSON.stringify({ cleanUrls: true, trailingSlash: false, redirects: [{ source: "/articles", destination: "/", permanent: true }] }, null, 2), "utf-8");
+  fs.writeFileSync(path.join(outDir, "vercel.json"), JSON.stringify({ cleanUrls: true, trailingSlash: false, redirects: [
+    { source: "/articles", destination: "/", permanent: true },
+    ...Object.entries(MOVED_ARTICLES).map(([slug, destination]) => ({ source: `/articles/${slug}`, destination, permanent: true })),
+  ] }, null, 2), "utf-8");
 
   // Brand assets (currently just the logo) -- copied fresh on every build,
   // same "full clean regeneration" rule as everything else in this
@@ -154,7 +158,7 @@ export async function buildSite(params: { baseUrl: string; outDir: string; orgId
         .map((m) => ({ slug: m.slug, title: m.title }));
 
       const page = renderArticlePage(article, org, baseUrl, { relatedArticles, keywords: self.keywords });
-      fs.writeFileSync(path.join(outDir, "articles", `${page.slug}.html`), page.html, "utf-8");
+      fs.writeFileSync(path.join(outDir, "articles", `${page.slug}.html`), relinkMoved(page.html, baseUrl), "utf-8");
       allRenderedPages.push(page);
 
       // Real photos resolved once at generation time (see
